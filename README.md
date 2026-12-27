@@ -8,7 +8,7 @@
 
 | 脚本 | 作用站点 | 版本 | 文件 |
 | --- | --- | --- | --- |
-| LinuxDo Trust Level Enhancer | linux.do | 0.74.1 | [`linuxdo/linuxdo-trust-level-enhancer.user.js`](linuxdo/linuxdo-trust-level-enhancer.user.js) |
+| LinuxDo Trust Level Enhancer | linux.do | 0.74.2 | [`linuxdo/linuxdo-trust-level-enhancer.user.js`](linuxdo/linuxdo-trust-level-enhancer.user.js) |
 | GitHub Release Asset Navigator | github.com 的 Releases 页面 | 0.7.2 | [`github/github-release-assets.user.js`](github/github-release-assets.user.js) |
 | New API 常规 TPS（不含首字） | New API 的 `/usage-logs` 页面 | 1.2.1 | [`newapi/newapi-conventional-tps.user.js`](newapi/newapi-conventional-tps.user.js) |
 | Bilibili Header Simplifier | bilibili.com 及常用子域名 | 0.8.1 | [`bilibili/bilibili-header-simplifier.user.js`](bilibili/bilibili-header-simplifier.user.js) |
@@ -48,6 +48,7 @@
   - 右键点击右下角悬浮的「标记」按钮可一键暂停/恢复所有页面效果；暂停时按钮变灰并带删除线提示，左键仍可打开设置面板。
   - 设置面板“高级”页提供同名开关，状态与悬浮按钮同步；暂停不影响已保存的数据。
 - **设置与管理面板**：通过悬浮「标记」按钮打开，包含规则、标记、高级设置以及数据清理等功能。
+- **低开销运行**：仅在顶层页面运行；后台标签页自动暂停监听；只响应话题列表、帖子、用户卡片等实际相关区域的 DOM 变化，并降低轮询频率以控制 CPU 与内存占用。
 
 ### GitHub Release Asset Navigator（GitHub Release 资源导航）
 

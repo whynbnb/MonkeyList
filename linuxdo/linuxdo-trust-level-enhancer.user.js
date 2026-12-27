@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LinuxDo Trust Level Enhancer
 // @namespace    https://linux.do/
-// @version      0.74.1
+// @version      0.74.2
 // @description  Strengthen trust level display on linux.do topic lists by turning the LvN portion of category badges into prominent colored chips, accenting rows by trust level, de-emphasizing promotional topics, surfacing the post creation date inside the activity column, moving the original poster's avatar to the start of the topic title, emphasizing the original poster (楼主) on topic pages, marking topics with no replies, and dimming topics older than a week. Customizable user-mark categories can each carry a group note (plus an optional per-user note) that is marked with a small dot on the label and revealed in a styled tooltip on hover, override all other row/post effects, and can be imported, exported, merged, and deduplicated from a manage panel. Keyword rules can each toggle whether letter case is ignored (on by default) and can highlight the matched keyword inside the topic title. An advanced master switch can temporarily suspend every page effect without touching saved data.
 // @match        https://linux.do/*
 // @noframes
@@ -16,7 +16,7 @@
   // linux.do pages; they must not receive styles, enhancements or the FAB.
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = '0.74.1';
+  const SCRIPT_VERSION = '0.74.2';
   const STYLE_ID = 'ld-tle-style';
   const CHIP_CLASS = 'ld-tle-chip';
   const ROW_CLASS = 'ld-tle-row';
@@ -74,6 +74,8 @@
   const NAME_SEL = '.badge-category__name';
   const PROMO_TAGS = ['高级推广'];
   const LOTTERY_TAGS = ['抽奖'];
+  const RELEVANT_ROOT_SEL = 'tr.topic-list-item, article[id^="post_"], .user-card, .d-user-card, .discourse-boosts__list';
+  const IGNORED_MUTATION_SEL = '.ld-tle-panel, .ld-tle-picker, .ld-tle-fab, .d-editor, #reply-control, .chat-drawer, .fk-d-menu, .tippy-box, .modal-container';
 
   function libraryEffectIds(ids) {
     return [...new Set((Array.isArray(ids) ? ids : []).filter((id) => EFFECT_LIBRARY_IDS.has(id)))];
@@ -88,6 +90,8 @@
   let pickerEl = null;
   let panelEl = null;
   let suspendCleared = false;
+  let debugEnabled = false;
+  try { debugEnabled = localStorage.getItem(DEBUG_KEY) === '1'; } catch (e) { /* ignore */ }
 
   cats.forEach((group) => {
     group.effectIds = libraryEffectIds(group.effectIds).filter((id) => getEffect(id));
@@ -213,6 +217,7 @@
   }
 
   function keywordCategory(row) {
+    if (!keywordRules.length) return null;
     const title = row.querySelector('.raw-topic-link, .title, .link-top-line')?.textContent || '';
     const tagElements = [...row.querySelectorAll('a.discourse-tag, .discourse-tag')];
     const categoryElements = [...row.querySelectorAll('.badge-category')];
@@ -540,7 +545,7 @@
   }
 
   function applyMarks() {
-    mutationObserver?.disconnect();
+    disconnectObserver();
     try {
       document.querySelectorAll('tr.topic-list-item').forEach((row) => {
       row.querySelectorAll('.ld-tle-keyword-match').forEach((el) => {
@@ -571,7 +576,11 @@
         if (effect) candidates.push({ ...effect, priority: effect.priority || 0 });
       });
       const result = applyTopicEffects(row, candidates);
-      row.__ldTleDebug = { candidates, applied: result.applied, colorWinner: result.colorWinner, tagWinner: result.tagWinner };
+      if (debugEnabled) {
+        row.__ldTleDebug = { candidates, applied: result.applied, colorWinner: result.colorWinner, tagWinner: result.tagWinner };
+      } else if (row.__ldTleDebug) {
+        delete row.__ldTleDebug;
+      }
       const title = row.querySelector('.link-top-line, td.main-link');
       paintBadges(title, mark, null);
       setEffectBadge(title, keywordMatch?.matches.length && !mark
@@ -1003,6 +1012,7 @@
 
   function resetAllData() {
     [MARK_KEY, CATS_KEY, KEYWORDS_KEY, EFFECTS_KEY, DEBUG_KEY, OP_AVATAR_MOVE_KEY].forEach((key) => localStorage.removeItem(key));
+    debugEnabled = false;
     cats = [];
     effects = loadEffects();
     keywordRules = [];
@@ -1077,9 +1087,15 @@
     updateFabState();
   }
 
+  function closePanel() {
+    if (!panelEl) return;
+    panelEl.remove();
+    panelEl = null;
+  }
+
   function togglePanel() {
     if (panelEl && panelEl.classList.contains('is-open')) {
-      panelEl.classList.remove('is-open');
+      closePanel();
       return;
     }
     ensurePanel();
@@ -1199,7 +1215,7 @@
       </section>
       <div class="ld-tle-panel__msg" aria-live="polite"></div>
     `;
-    panelEl.querySelector('[data-act="close"]').addEventListener('click', () => panelEl.classList.remove('is-open'));
+    panelEl.querySelector('[data-act="close"]').addEventListener('click', closePanel);
     panelEl.querySelectorAll('.ld-tle-panel__nav button').forEach((button) => {
       button.addEventListener('click', () => setPanelPane(button.dataset.pane));
     });
@@ -1655,8 +1671,9 @@
   }
 
   function showPanelMsg(text) {
+    if (!panelEl) return;
     const el = panelEl.querySelector('.ld-tle-panel__msg');
-    el.textContent = text;
+    if (el) el.textContent = text;
   }
 
   function renderPanelList() {
@@ -1934,10 +1951,11 @@
   }
 
   function isDebugMode() {
-    try { return localStorage.getItem(DEBUG_KEY) === '1'; } catch (e) { return false; }
+    return debugEnabled;
   }
 
   function setDebugMode(on) {
+    debugEnabled = !!on;
     try {
       if (on) localStorage.setItem(DEBUG_KEY, '1');
       else localStorage.removeItem(DEBUG_KEY);
@@ -1969,6 +1987,7 @@
     const suspendToggle = panelEl?.querySelector('.ld-tle-panel__suspend');
     if (suspendToggle) suspendToggle.checked = !!on;
     if (on) {
+      disconnectObserver();
       clearEffectState();
       suspendCleared = true;
     } else {
@@ -2256,9 +2275,10 @@
   }
 
   function processPage() {
-    mutationObserver?.disconnect();
+    disconnectObserver();
+    let suspended = false;
     try {
-      const suspended = isSuspended();
+      suspended = isSuspended();
       document.documentElement.classList.toggle(SUSPEND_CLASS, suspended);
       addStyles();
       ensureFab();
@@ -2281,57 +2301,89 @@
       addReplyJumpLinks();
       applyMarks();
     } finally {
-      if (!isSuspended()) observeDocument();
+      if (!suspended) observeDocument();
     }
   }
 
   let processingScheduled = false;
   let retryTimer;
-  let scrollRefreshTimer;
-  let mutationRefreshTimer;
+  let resizeRefreshTimer;
   let mutationObserver;
+  let observerActive = false;
 
   function scheduleProcessing() {
-    if (processingScheduled) return;
+    if (document.visibilityState === 'hidden' || processingScheduled) return;
     processingScheduled = true;
     requestAnimationFrame(() => {
       processingScheduled = false;
+      if (document.visibilityState === 'hidden') return;
       processPage();
     });
   }
 
   function processWithRetries() {
     clearTimeout(retryTimer);
+    if (document.visibilityState === 'hidden') return;
     scheduleProcessing();
-    const delays = [150, 600, 2000, 5000];
+    const delays = [200, 1000];
     let index = 0;
     const retry = () => {
+      if (document.visibilityState === 'hidden') return;
       scheduleProcessing();
       if (index < delays.length) retryTimer = setTimeout(retry, delays[index++]);
     };
     retryTimer = setTimeout(retry, delays[index++]);
   }
 
-  function scheduleScrollRefresh() {
-    clearTimeout(scrollRefreshTimer);
-    scrollRefreshTimer = setTimeout(processWithRetries, 80);
-    scheduleProcessing();
+  function scheduleResizeRefresh() {
+    if (resizeRefreshTimer) return;
+    resizeRefreshTimer = setTimeout(() => {
+      resizeRefreshTimer = null;
+      scheduleProcessing();
+    }, 250);
   }
 
-  function scheduleMutationRefresh() {
-    scheduleProcessing();
-    clearTimeout(mutationRefreshTimer);
-    mutationRefreshTimer = setTimeout(processWithRetries, 120);
+  function isRelevantMutation(mutation) {
+    const target = mutation.target;
+    const el = target && target.nodeType === 1 ? target : target && target.parentElement;
+    if (el && el.closest && el.closest(IGNORED_MUTATION_SEL)) return false;
+    if (mutation.type === 'attributes') {
+      return !!(el && el.closest && el.closest(RELEVANT_ROOT_SEL));
+    }
+    if (el && el.closest && el.closest(RELEVANT_ROOT_SEL)) return true;
+    for (const node of mutation.addedNodes || []) {
+      if (node.nodeType !== 1) continue;
+      if ((node.matches && node.matches(RELEVANT_ROOT_SEL))
+        || (node.querySelector && node.querySelector(RELEVANT_ROOT_SEL))) return true;
+    }
+    return false;
+  }
+
+  function scheduleMutationRefresh(mutations) {
+    if (!mutations || !mutations.length) return;
+    for (const mutation of mutations) {
+      if (isRelevantMutation(mutation)) {
+        scheduleProcessing();
+        return;
+      }
+    }
+  }
+
+  function disconnectObserver() {
+    if (!mutationObserver || !observerActive) return;
+    mutationObserver.disconnect();
+    observerActive = false;
   }
 
   function observeDocument() {
-    mutationObserver?.observe(document.documentElement, {
+    if (!mutationObserver || observerActive || document.visibilityState === 'hidden' || isSuspended()) return;
+    mutationObserver.observe(document.documentElement, {
       childList: true,
       subtree: true,
-      characterData: true,
       attributes: true,
-      attributeFilter: ['class', 'href', 'title', 'data-user-card', 'data-username', 'data-tag-name', 'aria-expanded'],
+      attributeFilter: ['data-user-card', 'data-username', 'data-tag-name'],
     });
+    observerActive = true;
   }
 
   function addStyles() {
@@ -2986,12 +3038,11 @@
 
   addStyles();
   document.documentElement.classList.toggle(SUSPEND_CLASS, isSuspended());
-  processWithRetries();
-
   mutationObserver = new MutationObserver(scheduleMutationRefresh);
   if (!isSuspended()) observeDocument();
-  window.addEventListener('scroll', scheduleScrollRefresh, { passive: true });
-  window.addEventListener('resize', scheduleProcessing, { passive: true });
+  processWithRetries();
+
+  window.addEventListener('resize', scheduleResizeRefresh, { passive: true });
   window.addEventListener('popstate', processWithRetries);
   window.addEventListener('hashchange', processWithRetries);
   document.addEventListener('page:change', processWithRetries);
@@ -2999,11 +3050,21 @@
   document.addEventListener('turbo:load', processWithRetries);
   window.addEventListener('pageshow', processWithRetries);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') processWithRetries();
+    if (document.visibilityState === 'visible') {
+      processWithRetries();
+    } else {
+      disconnectObserver();
+      clearTimeout(retryTimer);
+      clearTimeout(resizeRefreshTimer);
+      resizeRefreshTimer = null;
+    }
   });
+  // Low-frequency fallback for state that is not announced by DOM mutations.
   setInterval(() => {
-    if (document.visibilityState === 'visible') scheduleProcessing();
-  }, 3000);
+    if (document.visibilityState !== 'visible' || isSuspended()) return;
+    if (!document.querySelector(RELEVANT_ROOT_SEL)) return;
+    scheduleProcessing();
+  }, 20000);
   document.addEventListener('click', (e) => {
     if (pickerEl && !pickerEl.contains(e.target) && !e.target.closest('.' + MARK_ADD)) closePicker();
   });
