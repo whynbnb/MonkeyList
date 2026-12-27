@@ -8,7 +8,7 @@
 
 | 脚本 | 作用站点 | 版本 | 文件 |
 | --- | --- | --- | --- |
-| LinuxDo Trust Level Enhancer | linux.do | 0.73.9 | [`linuxdo/linuxdo-trust-level-enhancer.user.js`](linuxdo/linuxdo-trust-level-enhancer.user.js) |
+| LinuxDo Trust Level Enhancer | linux.do | 0.74.0 | [`linuxdo/linuxdo-trust-level-enhancer.user.js`](linuxdo/linuxdo-trust-level-enhancer.user.js) |
 | GitHub Release Asset Navigator | github.com 的 Releases 页面 | 0.7.2 | [`github/github-release-assets.user.js`](github/github-release-assets.user.js) |
 | New API 常规 TPS（不含首字） | New API 的 `/usage-logs` 页面 | 1.2.1 | [`newapi/newapi-conventional-tps.user.js`](newapi/newapi-conventional-tps.user.js) |
 | Bilibili Header Simplifier | bilibili.com 及常用子域名 | 0.8.1 | [`bilibili/bilibili-header-simplifier.user.js`](bilibili/bilibili-header-simplifier.user.js) |
@@ -31,7 +31,7 @@
   - 将楼主（OP）头像移到主题标题前并放大为 40px，纵向占两行，置顶/已解决等状态图标排在头像右侧。
   - 带未读/回复数量时，数量角标叠加在头像右下角，不再挤占标题行导致换行。
   - 在设置面板“高级”页提供开关「楼主头像移到标题前并放大」，默认开启；关闭后头像恢复原始位置与大小，楼主的描边/高亮效果仍保留。
-- **帖子内容增强**：在帖子页面突出楼主（楼主标签与高亮），支持回复跳转。
+- **帖子内容增强**：在帖子页面突出楼主（保留「楼主」标签与高亮，并保留站点自带的 TOPIC OWNER 标记），优先使用站点原生的 `post--topic-owner` / `topic-owner` 标记识别楼主，缺失时再回退到主题数据或首帖用户 ID；支持回复跳转。
 - **主题状态识别**：
   - 淡化推广、抽奖类主题；
   - 标记无回复主题；

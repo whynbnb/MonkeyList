@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LinuxDo Trust Level Enhancer
 // @namespace    https://linux.do/
-// @version      0.73.9
+// @version      0.74.0
 // @description  Strengthen trust level display on linux.do topic lists by turning the LvN portion of category badges into prominent colored chips, accenting rows by trust level, de-emphasizing promotional topics, surfacing the post creation date inside the activity column, moving the original poster's avatar to the start of the topic title, emphasizing the original poster (楼主) on topic pages, marking topics with no replies, and dimming topics older than a week. Customizable user-mark categories can each carry a group note (plus an optional per-user note) that is marked with a small dot on the label and revealed in a styled tooltip on hover, override all other row/post effects, and can be imported, exported, merged, and deduplicated from a manage panel. Keyword rules can each toggle whether letter case is ignored (on by default) and can highlight the matched keyword inside the topic title. An advanced master switch can temporarily suspend every page effect without touching saved data.
 // @match        https://linux.do/*
 // @grant        none
@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '0.73.9';
+  const SCRIPT_VERSION = '0.74.0';
   const STYLE_ID = 'ld-tle-style';
   const CHIP_CLASS = 'ld-tle-chip';
   const ROW_CLASS = 'ld-tle-row';
@@ -22,6 +22,7 @@
   const WELFARE_BADGE_CLASS = 'ld-tle-welfare';
   const TIME_CLASS = 'ld-tle-time';
   const OP_POST_CLASS = 'ld-tle-op-post';
+  const NATIVE_OP_SELECTOR = '.post--topic-owner, .topic-owner';
   const JUMP_CLASS = 'ld-tle-jump';
   const MARK_KEY = 'ld-tle-marks';
   const CATS_KEY = 'ld-tle-mark-cats';
@@ -2163,11 +2164,29 @@
     return m ? m[1] : null;
   }
 
+  function hasNativeOwnerMarker(post) {
+    if (!post) return false;
+    return !!(post.closest && post.closest(NATIVE_OP_SELECTOR));
+  }
+
+  function getNativeOpUserId() {
+    const owners = document.querySelectorAll('article[id^="post_"][data-user-id]');
+    for (const post of owners) {
+      if (hasNativeOwnerMarker(post)) return post.getAttribute('data-user-id');
+    }
+    return null;
+  }
+
   function getOpUserId() {
     const tid = currentTopicId();
     if (tid !== null && tid === cachedTopicId && opUserId !== null) return opUserId;
     cachedTopicId = tid;
     opUserId = null;
+    // Discourse now marks the topic author's posts directly with
+    // post--topic-owner / topic-owner. Prefer this native marker whenever it is
+    // present; it works even when preloaded topic data is unavailable.
+    const nativeOpId = getNativeOpUserId();
+    if (nativeOpId) { opUserId = nativeOpId; return opUserId; }
     if (tid) {
       const preloaded = document.getElementById('data-preloaded');
       if (preloaded) {
@@ -2187,11 +2206,13 @@
   }
 
   function enhanceOpPosts() {
-    document.querySelectorAll('article[id^="post_"]').forEach((post) => post.classList.remove(OP_POST_CLASS));
+    const posts = [...document.querySelectorAll('article[id^="post_"]')];
+    posts.forEach((post) => post.classList.remove(OP_POST_CLASS));
     const opId = getOpUserId();
-    if (!opId) return;
-    document.querySelectorAll('article[id^="post_"]').forEach((post) => {
-      if (post.getAttribute('data-user-id') !== opId) return;
+    posts.forEach((post) => {
+      // Either the native topic-owner marker or a matching user id identifies
+      // the original poster; the native label rendered by Discourse is kept.
+      if (!hasNativeOwnerMarker(post) && (!opId || post.getAttribute('data-user-id') !== opId)) return;
       post.classList.add(OP_POST_CLASS);
     });
   }
