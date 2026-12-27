@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         LinuxDo Trust Level Enhancer
 // @namespace    https://linux.do/
-// @version      0.74.0
+// @version      0.74.1
 // @description  Strengthen trust level display on linux.do topic lists by turning the LvN portion of category badges into prominent colored chips, accenting rows by trust level, de-emphasizing promotional topics, surfacing the post creation date inside the activity column, moving the original poster's avatar to the start of the topic title, emphasizing the original poster (楼主) on topic pages, marking topics with no replies, and dimming topics older than a week. Customizable user-mark categories can each carry a group note (plus an optional per-user note) that is marked with a small dot on the label and revealed in a styled tooltip on hover, override all other row/post effects, and can be imported, exported, merged, and deduplicated from a manage panel. Keyword rules can each toggle whether letter case is ignored (on by default) and can highlight the matched keyword inside the topic title. An advanced master switch can temporarily suspend every page effect without touching saved data.
 // @match        https://linux.do/*
+// @noframes
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
@@ -11,7 +12,11 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '0.74.0';
+  // Only run in the top-level page. Nested frames may embed previews or other
+  // linux.do pages; they must not receive styles, enhancements or the FAB.
+  if (window.top !== window.self) return;
+
+  const SCRIPT_VERSION = '0.74.1';
   const STYLE_ID = 'ld-tle-style';
   const CHIP_CLASS = 'ld-tle-chip';
   const ROW_CLASS = 'ld-tle-row';
