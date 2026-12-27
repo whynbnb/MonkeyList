@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LinuxDo Trust Level Enhancer
 // @namespace    https://linux.do/
-// @version      0.74.3
+// @version      0.74.4
 // @description  Strengthen trust level display on linux.do topic lists by turning the LvN portion of category badges into prominent colored chips, accenting rows by trust level, de-emphasizing promotional topics, surfacing the post creation date inside the activity column, moving the original poster's avatar to the start of the topic title, emphasizing the original poster (楼主) on topic pages, marking topics with no replies, and dimming topics older than a week. Customizable user-mark categories can each carry a group note (plus an optional per-user note) that is marked with a small dot on the label and revealed in a styled tooltip on hover, override all other row/post effects, and can be imported, exported, merged, and deduplicated from a manage panel. Keyword rules can each toggle whether letter case is ignored (on by default) and can highlight the matched keyword inside the topic title. An advanced master switch can temporarily suspend every page effect without touching saved data.
 // @match        https://linux.do/*
 // @noframes
@@ -16,7 +16,7 @@
   // linux.do pages; they must not receive styles, enhancements or the FAB.
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = '0.74.3';
+  const SCRIPT_VERSION = '0.74.4';
   const STYLE_ID = 'ld-tle-style';
   const CHIP_CLASS = 'ld-tle-chip';
   const ROW_CLASS = 'ld-tle-row';
@@ -2382,6 +2382,23 @@
       subtree: true,
       attributes: true,
       attributeFilter: ['data-user-card', 'data-username', 'data-tag-name'],
+    });
+    // The page may re-render or reset classes on existing topic rows without
+    // replacing the nodes. Watch class changes only on the relevant rows (and
+    // their contents) so injected states such as 待回复 are restored promptly
+    // without observing class churn across the whole document.
+    document.querySelectorAll('tr.topic-list-item').forEach((row) => {
+      mutationObserver.observe(row, {
+        attributes: true,
+        attributeFilter: ['class'],
+        subtree: true,
+      });
+    });
+    document.querySelectorAll('article[id^="post_"]').forEach((post) => {
+      mutationObserver.observe(post, {
+        attributes: true,
+        attributeFilter: ['class'],
+      });
     });
     observerActive = true;
   }
