@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LinuxDo Trust Level Enhancer
 // @namespace    https://linux.do/
-// @version      0.74.4
+// @version      0.75.0
 // @description  Strengthen trust level display on linux.do topic lists by turning the LvN portion of category badges into prominent colored chips, accenting rows by trust level, de-emphasizing promotional topics, surfacing the post creation date inside the activity column, moving the original poster's avatar to the start of the topic title, emphasizing the original poster (楼主) on topic pages, marking topics with no replies, and dimming topics older than a week. Customizable user-mark categories can each carry a group note (plus an optional per-user note) that is marked with a small dot on the label and revealed in a styled tooltip on hover, override all other row/post effects, and can be imported, exported, merged, and deduplicated from a manage panel. Keyword rules can each toggle whether letter case is ignored (on by default) and can highlight the matched keyword inside the topic title. An advanced master switch can temporarily suspend every page effect without touching saved data.
 // @match        https://linux.do/*
 // @noframes
@@ -16,7 +16,7 @@
   // linux.do pages; they must not receive styles, enhancements or the FAB.
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = '0.74.4';
+  const SCRIPT_VERSION = '0.75.0';
   const STYLE_ID = 'ld-tle-style';
   const CHIP_CLASS = 'ld-tle-chip';
   const ROW_CLASS = 'ld-tle-row';
@@ -91,7 +91,11 @@
   let panelEl = null;
   let suspendCleared = false;
   let debugEnabled = false;
+  let suspendedCached = false;
+  let opAvatarMoveCached = true;
   try { debugEnabled = localStorage.getItem(DEBUG_KEY) === '1'; } catch (e) { /* ignore */ }
+  try { suspendedCached = localStorage.getItem(SUSPEND_KEY) === '1'; } catch (e) { /* ignore */ }
+  try { opAvatarMoveCached = localStorage.getItem(OP_AVATAR_MOVE_KEY) !== '0'; } catch (e) { /* ignore */ }
 
   cats.forEach((group) => {
     group.effectIds = libraryEffectIds(group.effectIds).filter((id) => getEffect(id));
@@ -230,14 +234,17 @@
     const matches = [];
     keywordRules.forEach((r) => {
       // ignoreCase is on by default; turn it off to require an exact case match.
+      if (!r.enabled || !r.keyword) return;
       const ignoreCase = r.ignoreCase !== false;
       const haystack = ignoreCase ? lowerHaystack : rawHaystack;
       const keyword = ignoreCase ? r.keyword.toLowerCase() : r.keyword;
-      if (!r.enabled || !r.keyword || !haystack.includes(keyword) || !boundEffects(r.effectIds).length) return;
+      if (!haystack.includes(keyword)) return;
+      const effects = boundEffects(r.effectIds, r.color);
+      if (!effects.length) return;
       const titleMatch = (ignoreCase ? lowerTitle : title).includes(keyword);
       matches.push({
         rule: r,
-        effects: boundEffects(r.effectIds, r.color),
+        effects,
         titleMatch,
         matchingTags: matchableElements.filter((el) => {
           const text = el.textContent || '';
@@ -354,11 +361,15 @@
     const host = row.querySelector('.raw-topic-link, a.title');
     if (!host) return;
     const entries = titleHighlightEntries(keywordMatch);
+    const wrapped = host.querySelector('.' + TITLE_MATCH_CLASS);
+    if (!entries.length && !wrapped) {
+      if (host.dataset.ldTleTitleSig) delete host.dataset.ldTleTitleSig;
+      return;
+    }
     const rawText = host.textContent || '';
     const signature = `${entries.map((entry) => `${entry.ignoreCase ? 'i' : 's'}:${entry.color}:${entry.keyword}`).join('|')}#${rawText}`;
-    const wrapped = host.querySelector('.' + TITLE_MATCH_CLASS);
     if (host.dataset.ldTleTitleSig === signature && (entries.length === 0 || wrapped)) return;
-    host.querySelectorAll('.' + TITLE_MATCH_CLASS).forEach(unwrapTitleMatch);
+    if (wrapped) host.querySelectorAll('.' + TITLE_MATCH_CLASS).forEach(unwrapTitleMatch);
     if (entries.length) {
       const nodes = [];
       const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT, {
@@ -372,8 +383,10 @@
       let node;
       while ((node = walker.nextNode())) nodes.push(node);
       nodes.forEach((item) => wrapTitleTextNode(item, entries));
+      host.dataset.ldTleTitleSig = signature;
+    } else {
+      delete host.dataset.ldTleTitleSig;
     }
-    host.dataset.ldTleTitleSig = signature;
   }
 
   function moveKeywordRule(id, direction) {
@@ -540,7 +553,26 @@
     return secondary ? secondary.textContent.trim() : '';
   }
 
+  function isMarkedOpLink(link) {
+    const img = link && link.querySelector('img.avatar');
+    if (!img) return false;
+    return /原始发帖人|Original Poster/i.test(img.getAttribute('title') || '');
+  }
+
+  function findRowOpLink(row, posters, titleLine) {
+    if (!row) return null;
+    const line = titleLine || row.querySelector('td.main-link .link-top-line') || row.querySelector('td.main-link');
+    const titleAvatar = line?.querySelector(':scope > a[data-user-card] > img.avatar');
+    const moved = row.querySelector('a.ld-tle-op-avatar') || (titleAvatar && titleAvatar.parentElement);
+    if (moved) return moved;
+    const posterBox = posters || row.querySelector('td.posters');
+    if (!posterBox) return null;
+    const links = [...posterBox.querySelectorAll('a[data-user-card]')];
+    return links.find(isMarkedOpLink) || links.find((a) => a.querySelector('img.avatar')) || null;
+  }
+
   function markClassList(el) {
+    if (!el.className || !(String(el.className).includes(MARK_CLASS + '--') || String(el.className).includes(EFFECT_CLASS + '--'))) return;
     [...el.classList].filter((c) => c.startsWith(MARK_CLASS + '--') || c.startsWith(EFFECT_CLASS + '--')).forEach((c) => el.classList.remove(c));
   }
 
@@ -548,23 +580,27 @@
     disconnectObserver();
     try {
       document.querySelectorAll('tr.topic-list-item').forEach((row) => {
-      row.querySelectorAll('.ld-tle-keyword-match').forEach((el) => {
-        el.classList.remove('ld-tle-keyword-match');
-        el.style.removeProperty('--ld-tle-tag-color');
-      });
-      const posters = row.querySelector('td.posters');
-      const opLink = row.querySelector('a.ld-tle-op-avatar') || (posters && (
-        [...posters.querySelectorAll('a[data-user-card]')].find((a) => {
-          const img = a.querySelector('img.avatar');
-          return img && /原始发帖人/.test(img.getAttribute('title') || '');
-        }) || posters.querySelector('a[data-user-card]')
-      ));
+      const opLink = findRowOpLink(row);
       const user = opLink && opLink.getAttribute('data-user-card');
       const mark = getMark(user);
       const keywordMatch = keywordCategory(row);
-      keywordMatch?.matches.forEach((match) => match.matchingTags.forEach((el) => el.classList.add('ld-tle-keyword-match')));
-      resolveKeywordColors(keywordMatch).forEach((info, el) => {
-        el.style.setProperty('--ld-tle-tag-color', info.color);
+      const keywordKeep = new Set();
+      keywordMatch?.matches.forEach((match) => match.matchingTags.forEach((el) => {
+        keywordKeep.add(el);
+        if (!el.classList.contains('ld-tle-keyword-match')) el.classList.add('ld-tle-keyword-match');
+      }));
+      const keywordColors = resolveKeywordColors(keywordMatch);
+      keywordColors.forEach((info, el) => {
+        keywordKeep.add(el);
+        if (el.style.getPropertyValue('--ld-tle-tag-color') !== info.color) el.style.setProperty('--ld-tle-tag-color', info.color);
+      });
+      row.querySelectorAll('.ld-tle-keyword-match').forEach((el) => {
+        if (!keywordKeep.has(el)) {
+          el.classList.remove('ld-tle-keyword-match');
+          el.style.removeProperty('--ld-tle-tag-color');
+        } else if (!keywordColors.has(el) && el.style.getPropertyValue('--ld-tle-tag-color')) {
+          el.style.removeProperty('--ld-tle-tag-color');
+        }
       });
       highlightTitleKeywords(row, keywordMatch);
       const candidates = [];
@@ -588,20 +624,27 @@
         : [], keywordMatch?.matches.map((match) => match.rule.keyword).join('、') || '');
       });
 
-      document.querySelectorAll('article[id^="post_"]').forEach((post) => {
-        markClassList(post);
-        const names = post.querySelector('.names .first, .names');
-        const userEl = post.querySelector('.names [data-user-card], .names a[href^="/u/"]');
-        const user = userEl && usernameFromEl(userEl);
-        paintBadges(names, getMark(user), null);
-      });
-
-      document.querySelectorAll('#user-card, .user-card, .d-user-card').forEach((card) => {
-        const name = cardUsername(card);
-        decorateUserCard(card, name, getMark(name));
-      });
-
-      decorateBoosts();
+      const hasMarks = Object.keys(marks).length > 0;
+      if (hasMarks || document.querySelector('.names .' + MARK_BADGE)) {
+        document.querySelectorAll('article[id^="post_"]').forEach((post) => {
+          markClassList(post);
+          if (!hasMarks) {
+            post.querySelectorAll('.names .' + MARK_BADGE).forEach((badge) => badge.remove());
+            return;
+          }
+          const names = post.querySelector('.names .first, .names');
+          const userEl = post.querySelector('.names [data-user-card], .names a[href^="/u/"]');
+          const user = userEl && usernameFromEl(userEl);
+          paintBadges(names, getMark(user), null);
+        });
+      }
+      if (hasMarks || document.querySelector('.' + MARK_ROW)) {
+        document.querySelectorAll('#user-card, .user-card, .d-user-card').forEach((card) => {
+          const name = cardUsername(card);
+          decorateUserCard(card, name, getMark(name));
+        });
+      }
+      if (hasMarks || document.querySelector('.' + BOOST_MARK_CLASS)) decorateBoosts();
     } finally {
       observeDocument();
     }
@@ -614,10 +657,10 @@
       const username = usernameFromEl(avatar.closest('a[data-user-card]'));
       const mark = getMark(username);
       const groups = (mark?.groups || []).map((binding) => ({ binding, group: getCat(binding.id) })).filter((item) => item.group);
-      bubble.classList.remove(BOOST_MARK_CLASS);
-      avatar.classList.remove(BOOST_MARK_CLASS);
-      avatar.style.removeProperty('--ld-tle-boost-color');
       if (!groups.length) {
+        bubble.classList.remove(BOOST_MARK_CLASS);
+        avatar.classList.remove(BOOST_MARK_CLASS);
+        avatar.style.removeProperty('--ld-tle-boost-color');
         if (avatar.dataset.ldTleBoostTitle) avatar.title = avatar.dataset.ldTleBoostTitle;
         else avatar.removeAttribute('title');
         delete avatar.dataset.ldTleBoostTitle;
@@ -628,12 +671,15 @@
       const first = groups[0].group;
       const labels = groups.map(({ binding, group }) => binding.reason ? `${group.label}: ${binding.reason}` : group.label);
       const description = `@${username} · ${labels.join('、')}`;
-      bubble.classList.add(BOOST_MARK_CLASS);
-      avatar.classList.add(BOOST_MARK_CLASS);
-      avatar.style.setProperty('--ld-tle-boost-color', first.color || '#0969da');
+      if (!bubble.classList.contains(BOOST_MARK_CLASS)) bubble.classList.add(BOOST_MARK_CLASS);
+      if (!avatar.classList.contains(BOOST_MARK_CLASS)) avatar.classList.add(BOOST_MARK_CLASS);
+      const boostColor = first.color || '#0969da';
+      if (avatar.style.getPropertyValue('--ld-tle-boost-color') !== boostColor) {
+        avatar.style.setProperty('--ld-tle-boost-color', boostColor);
+      }
       if (avatar.dataset.ldTleBoostTitle == null) avatar.dataset.ldTleBoostTitle = avatar.getAttribute('title') || '';
-      avatar.title = description;
-      bubble.dataset.ldTleBoostTitle = description;
+      if (avatar.title !== description) avatar.title = description;
+      if (bubble.dataset.ldTleBoostTitle !== description) bubble.dataset.ldTleBoostTitle = description;
     });
   }
 
@@ -680,6 +726,13 @@
     const selectedKinds = new Set();
     let colorWinner = null;
     let tagWinner = null;
+    if (!activeEffects.length) {
+      const hadEffectClass = String(row.className).includes(EFFECT_CLASS + '--');
+      const hadEffectState = row.classList.contains('ld-tle-welfare-only')
+        || !!row.style.getPropertyValue('--ld-tle-effect-color')
+        || !!row.style.getPropertyValue('--ld-tle-tag-color');
+      if (!hadEffectClass && !hadEffectState) return { applied: [], colorWinner: null, tagWinner: null };
+    }
     const selectedEffects = activeEffects.filter((effect) => !exclusiveKinds.has(effect.kind) || !selectedKinds.has(effect.kind)).filter((effect) => {
       if (exclusiveKinds.has(effect.kind)) selectedKinds.add(effect.kind);
       if (effect.kind === 'color' && !colorWinner) colorWinner = effect;
@@ -690,9 +743,15 @@
     });
     const nextClasses = new Set(selectedEffects.map((effect) => `${EFFECT_CLASS}--${effect.id}`));
     if (tagWinner) nextClasses.add(`${EFFECT_CLASS}--tag-highlight`);
-    [...row.classList].filter((name) => name.startsWith(EFFECT_CLASS + '--') && !nextClasses.has(name)).forEach((name) => row.classList.remove(name));
-    nextClasses.forEach((name) => row.classList.add(name));
-    row.classList.toggle('ld-tle-welfare-only', !!tagWinner?.welfareOnly);
+    if (String(row.className).includes(EFFECT_CLASS + '--')) {
+      [...row.classList].filter((name) => name.startsWith(EFFECT_CLASS + '--') && !nextClasses.has(name)).forEach((name) => row.classList.remove(name));
+    }
+    nextClasses.forEach((name) => {
+      if (!row.classList.contains(name)) row.classList.add(name);
+    });
+    if (row.classList.contains('ld-tle-welfare-only') !== !!tagWinner?.welfareOnly) {
+      row.classList.toggle('ld-tle-welfare-only', !!tagWinner?.welfareOnly);
+    }
     const color = colorWinner?.color || '';
     const tagColor = tagWinner?.color || '';
     if (row.style.getPropertyValue('--ld-tle-effect-color') !== color) {
@@ -709,7 +768,7 @@
   function setEffectBadge(host, effect, keyword) {
     const selected = (Array.isArray(effect) ? effect : [effect]).filter((item) => item && item.kind === 'badge');
     if (!host) return;
-    let badge = host.querySelector(':scope > .ld-tle-keyword-badge');
+    let badge = host.querySelector(':scope > .ld-tle-keyword-badge, :scope > [data-ld-tle-keyword-badge]');
     if (!selected.length) {
       badge?.remove();
       return;
@@ -717,11 +776,15 @@
     if (!badge) {
       badge = document.createElement('span');
       badge.className = 'ld-tle-keyword-badge';
+      badge.dataset.ldTleKeywordBadge = '1';
       host.append(badge);
     }
-    badge.className = `ld-tle-keyword-badge ${MARK_BADGE} ${selected.map((item) => `${MARK_BADGE}--effect-${item.id}`).join(' ')}`;
-    badge.textContent = selected.map((item) => item.label).join(' + ');
-    badge.title = `关键词：${keyword}`;
+    const nextClass = `ld-tle-keyword-badge ${MARK_BADGE} ${selected.map((item) => `${MARK_BADGE}--effect-${item.id}`).join(' ')}`;
+    const nextText = selected.map((item) => item.label).join(' + ');
+    const nextTitle = `关键词：${keyword}`;
+    if (badge.className !== nextClass) badge.className = nextClass;
+    if (badge.textContent !== nextText) badge.textContent = nextText;
+    if (badge.title !== nextTitle) badge.title = nextTitle;
   }
 
   function decorateUserCard(card, username, mark) {
@@ -765,6 +828,12 @@
 
   function paintBadges(host, mark, username) {
     if (!host) return;
+    const existing = [...host.querySelectorAll(':scope > .' + MARK_BADGE + ':not(.ld-tle-keyword-badge), :scope > [data-ld-tle-mark-badge]')];
+    if (!mark && !existing.length) {
+      if (username) attachMarkButton(host, username);
+      else if (host.querySelector(':scope > .' + MARK_ADD)) host.querySelectorAll(':scope > .' + MARK_ADD).forEach((el) => el.remove());
+      return;
+    }
     const effects = mark ? markEffects(mark) : [];
     const groupIds = mark ? (mark.groups || []).map((group) => group.id) : [];
     const wanted = [];
@@ -791,14 +860,11 @@
         wanted.push({ kind: 'group-tag', id: group.id, label: group.label, title: noteText ? '' : group.label, note: noteText, color: group.color || '#0969da', hasNote: !!noteText });
       }
     });
-    [...host.children].forEach((el) => {
-      if (el.classList.contains(MARK_BADGE) || el.classList.contains(MARK_ADD)) return;
-    });
-    const existing = [...host.querySelectorAll(':scope > .' + MARK_BADGE + ':not(.ld-tle-keyword-badge)')];
     const used = new Set();
     wanted.forEach((item) => {
       const cls = `${MARK_BADGE} ${MARK_BADGE}--${item.kind}-${item.id}`;
-      let badge = existing.find((el) => !used.has(el) && el.className === cls);
+      const key = `${item.kind}:${item.id}`;
+      let badge = existing.find((el) => !used.has(el) && (el.dataset.ldTleMarkBadge === key || (!el.dataset.ldTleMarkBadge && el.className === cls)));
       if (!badge) {
         badge = document.createElement('span');
         const btn = host.querySelector(':scope > .' + MARK_ADD);
@@ -806,6 +872,7 @@
         else host.append(badge);
       }
       used.add(badge);
+      if (badge.dataset.ldTleMarkBadge !== key) badge.dataset.ldTleMarkBadge = key;
       if (badge.className !== cls) badge.className = cls;
       if (badge.textContent !== item.label) badge.textContent = item.label;
       if (badge.title !== item.title) badge.title = item.title;
@@ -1878,11 +1945,7 @@
         return;
       }
       const isLonely = unique.length === 1;
-      if (isLonely) {
-        if (!row.classList.contains(LONELY_CLASS)) row.classList.add(LONELY_CLASS);
-      } else {
-        if (row.classList.contains(LONELY_CLASS)) row.classList.remove(LONELY_CLASS);
-      }
+      if (row.classList.contains(LONELY_CLASS) !== isLonely) row.classList.toggle(LONELY_CLASS, isLonely);
     });
   }
 
@@ -1911,11 +1974,7 @@
         return;
       }
       const isStale = now - ts > WEEK_MS;
-      if (isStale) {
-        if (!row.classList.contains(STALE_CLASS)) row.classList.add(STALE_CLASS);
-      } else {
-        if (row.classList.contains(STALE_CLASS)) row.classList.remove(STALE_CLASS);
-      }
+      if (row.classList.contains(STALE_CLASS) !== isStale) row.classList.toggle(STALE_CLASS, isStale);
     });
   }
 
@@ -1963,14 +2022,15 @@
   }
 
   function isSuspended() {
-    try { return localStorage.getItem(SUSPEND_KEY) === '1'; } catch (e) { return false; }
+    return suspendedCached;
   }
 
   function isOpAvatarMoveEnabled() {
-    try { return localStorage.getItem(OP_AVATAR_MOVE_KEY) !== '0'; } catch (e) { return true; }
+    return opAvatarMoveCached;
   }
 
   function setOpAvatarMoveEnabled(on) {
+    opAvatarMoveCached = !!on;
     try {
       if (on) localStorage.removeItem(OP_AVATAR_MOVE_KEY);
       else localStorage.setItem(OP_AVATAR_MOVE_KEY, '0');
@@ -1978,6 +2038,7 @@
   }
 
   function setSuspended(on) {
+    suspendedCached = !!on;
     try {
       if (on) localStorage.setItem(SUSPEND_KEY, '1');
       else localStorage.removeItem(SUSPEND_KEY);
@@ -2003,18 +2064,24 @@
   }
 
   function restoreMovedOpAvatars(force) {
-    document.querySelectorAll('a.ld-tle-op-avatar').forEach((link) => {
+    const movedLinks = new Set();
+    document.querySelectorAll('a.ld-tle-op-avatar, td.main-link .link-top-line > a[data-user-card] > img.avatar').forEach((node) => {
+      const link = node.matches('a.ld-tle-op-avatar') ? node : node.closest('a[data-user-card]');
+      if (link) movedLinks.add(link);
+    });
+    movedLinks.forEach((link) => {
       const row = link.closest('tr.topic-list-item');
       const posters = row?.querySelector('td.posters');
       if (!posters) {
         if (force) link.classList.remove('ld-tle-op-avatar');
         return;
       }
+      if (link.parentElement === posters && !link.classList.contains('ld-tle-op-avatar')) return;
       link.classList.remove('ld-tle-op-avatar');
       posters.insertBefore(link, posters.firstChild);
     });
     document.querySelectorAll('td.ld-tle-has-op-avatar').forEach((td) => {
-      if (!td.querySelector('a.ld-tle-op-avatar')) clearOpAvatarRow(td);
+      if (!td.querySelector('.link-top-line > a[data-user-card] > img.avatar')) clearOpAvatarRow(td);
     });
   }
 
@@ -2081,7 +2148,7 @@
       const activityTd = row.querySelector('td.activity');
       if (!activityTd) return;
       const created = parseCreatedDate(activityTd.getAttribute('title') || '');
-      const existing = activityTd.querySelector(':scope > .' + TIME_CLASS);
+      const existing = activityTd.querySelector(':scope > .' + TIME_CLASS + ', :scope > [data-ld-tle-time]');
       if (!created) {
         existing?.remove();
         return;
@@ -2096,26 +2163,32 @@
       if (!chip) {
         chip = document.createElement('span');
       }
+      if (chip.dataset.ldTleTime !== '1') chip.dataset.ldTleTime = '1';
       if (chip.previousElementSibling !== link) link.insertAdjacentElement('afterend', chip);
-      chip.className = tier === 'old' ? TIME_CLASS : `${TIME_CLASS} ${TIME_CLASS}--${tier}`;
-      chip.textContent = text;
-      chip.title = isDebugMode() ? debugPriorityTitle(row, created) : `发帖于 ${created}`;
+      const nextClass = tier === 'old' ? TIME_CLASS : `${TIME_CLASS} ${TIME_CLASS}--${tier}`;
+      const nextTitle = isDebugMode() ? debugPriorityTitle(row, created) : `发帖于 ${created}`;
+      if (chip.className !== nextClass) chip.className = nextClass;
+      if (chip.textContent !== text) chip.textContent = text;
+      if (chip.title !== nextTitle) chip.title = nextTitle;
     });
   }
 
   function enhancePosters() {
     const moveEnabled = isOpAvatarMoveEnabled();
     if (!moveEnabled) restoreMovedOpAvatars(true);
+    const pendingBadgeMeasures = [];
     document.querySelectorAll('tr.topic-list-item').forEach((row) => {
       const postersTd = row.querySelector('td.posters');
       const mainTd = row.querySelector('td.main-link');
-      const titleLine = mainTd?.querySelector('.link-top-line') || mainTd;
-      let existing = mainTd?.querySelector('a.ld-tle-op-avatar') || null;
+      const titleBox = mainTd?.querySelector('.link-top-line');
+      const titleLine = titleBox || mainTd;
+      const titleAvatar = titleBox && titleBox.querySelector(':scope > a[data-user-card] > img.avatar');
+      let existing = mainTd?.querySelector('a.ld-tle-op-avatar')
+        || (titleAvatar && titleAvatar.parentElement)
+        || null;
 
-      const markedOp = postersTd && [...postersTd.querySelectorAll('a[data-user-card]')].find((a) => {
-        const img = a.querySelector('img.avatar');
-        return img && /原始发帖人/.test(img.getAttribute('title') || '');
-      });
+      const posterLinks = postersTd ? [...postersTd.querySelectorAll('a[data-user-card]')] : [];
+      const markedOp = posterLinks.find(isMarkedOpLink) || null;
 
       // A reused list row can still carry the previous topic's moved avatar.
       // Trust the poster list when it explicitly marks a different original poster.
@@ -2127,7 +2200,7 @@
       let opLink = existing;
       if (!opLink && postersTd) {
         opLink = markedOp
-          || [...postersTd.querySelectorAll('a[data-user-card]')].find((a) => a.querySelector('img.avatar'))
+          || posterLinks.find((a) => a.querySelector('img.avatar'))
           || null;
       }
       if (!opLink) {
@@ -2145,35 +2218,33 @@
         ...(postersTd ? postersTd.querySelectorAll('a > img.avatar') : []),
         ...(existing ? existing.querySelectorAll('img.avatar') : []),
       ];
-      imgs.forEach((img) => {
-        img.classList.remove('ld-tle-op', 'ld-tle-other', 'ld-tle-op--0', 'ld-tle-op--1', 'ld-tle-op--2', 'ld-tle-op--3', 'ld-tle-op--4');
-      });
-      opImg.classList.add('ld-tle-op');
-      imgs.forEach((img) => { if (img !== opImg) img.classList.add('ld-tle-other'); });
       const levelClass = mainTd && [...mainTd.classList].find((c) => /^ld-tle-row--\d$/.test(c));
-      if (levelClass) opImg.classList.add(levelClass.replace('ld-tle-row', 'ld-tle-op'));
+      const opLevelClass = levelClass ? levelClass.replace('ld-tle-row', 'ld-tle-op') : '';
+      const sharedClasses = ['ld-tle-op', 'ld-tle-other', 'ld-tle-op--0', 'ld-tle-op--1', 'ld-tle-op--2', 'ld-tle-op--3', 'ld-tle-op--4'];
+      imgs.forEach((img) => {
+        const keep = img === opImg ? 'ld-tle-op' : 'ld-tle-other';
+        sharedClasses.forEach((name) => {
+          if (name === keep || (img === opImg && name === opLevelClass)) return;
+          if (img.classList.contains(name)) img.classList.remove(name);
+        });
+        if (!img.classList.contains(keep)) img.classList.add(keep);
+        if (img === opImg && opLevelClass && !img.classList.contains(opLevelClass)) img.classList.add(opLevelClass);
+      });
 
       // Keep the original poster's avatar at the start of the title line,
       // instead of inside the participants column at the far right. The CSS
       // floats it so it can span the title and the category/tag line, and the
       // status icons (pinned / solved) sit to its right.
       if (moveEnabled && titleLine) {
-        opLink.classList.add('ld-tle-op-avatar');
+        if (!opLink.classList.contains('ld-tle-op-avatar')) opLink.classList.add('ld-tle-op-avatar');
         if (titleLine.firstElementChild !== opLink) {
           titleLine.insertBefore(opLink, titleLine.firstChild);
         }
         if (mainTd) {
-          mainTd.classList.add('ld-tle-has-op-avatar');
+          if (!mainTd.classList.contains('ld-tle-has-op-avatar')) mainTd.classList.add('ld-tle-has-op-avatar');
           const badges = titleLine.querySelector(':scope > .topic-post-badges');
           if (badges && badges.textContent.trim()) {
-            const base = mainTd.getBoundingClientRect();
-            const avatar = opLink.getBoundingClientRect();
-            const bw = badges.offsetWidth || 18;
-            const bh = badges.offsetHeight || 18;
-            const borderLeft = mainTd.clientLeft || 0;
-            const borderTop = mainTd.clientTop || 0;
-            mainTd.style.setProperty('--ld-tle-op-badge-left', `${avatar.right - base.left - borderLeft - bw + 7}px`);
-            mainTd.style.setProperty('--ld-tle-op-badge-top', `${avatar.bottom - base.top - borderTop - bh + 7}px`);
+            pendingBadgeMeasures.push({ mainTd, opLink, badges });
           } else {
             mainTd.style.removeProperty('--ld-tle-op-badge-left');
             mainTd.style.removeProperty('--ld-tle-op-badge-top');
@@ -2181,6 +2252,31 @@
         }
       }
     });
+    if (pendingBadgeMeasures.length) {
+      // Batch all layout reads before writing variables so rows don't force
+      // repeated synchronous reflows.
+      const measured = pendingBadgeMeasures.map(({ mainTd, opLink, badges }) => {
+        const base = mainTd.getBoundingClientRect();
+        const avatar = opLink.getBoundingClientRect();
+        const bw = badges.offsetWidth || 18;
+        const bh = badges.offsetHeight || 18;
+        const borderLeft = mainTd.clientLeft || 0;
+        const borderTop = mainTd.clientTop || 0;
+        return {
+          mainTd,
+          left: `${avatar.right - base.left - borderLeft - bw + 7}px`,
+          top: `${avatar.bottom - base.top - borderTop - bh + 7}px`,
+        };
+      });
+      measured.forEach(({ mainTd, left, top }) => {
+        if (mainTd.style.getPropertyValue('--ld-tle-op-badge-left') !== left) {
+          mainTd.style.setProperty('--ld-tle-op-badge-left', left);
+        }
+        if (mainTd.style.getPropertyValue('--ld-tle-op-badge-top') !== top) {
+          mainTd.style.setProperty('--ld-tle-op-badge-top', top);
+        }
+      });
+    }
   }
 
   function currentTopicId() {
@@ -2230,22 +2326,30 @@
   }
 
   function enhanceOpPosts() {
-    const posts = [...document.querySelectorAll('article[id^="post_"]')];
-    posts.forEach((post) => post.classList.remove(OP_POST_CLASS));
+    const posts = document.querySelectorAll('article[id^="post_"]');
+    if (!posts.length) return;
     const opId = getOpUserId();
     posts.forEach((post) => {
       // Either the native topic-owner marker or a matching user id identifies
       // the original poster; the native label rendered by Discourse is kept.
-      if (!hasNativeOwnerMarker(post) && (!opId || post.getAttribute('data-user-id') !== opId)) return;
-      post.classList.add(OP_POST_CLASS);
+      const isOp = hasNativeOwnerMarker(post) || (!!opId && post.getAttribute('data-user-id') === opId);
+      if (post.classList.contains(OP_POST_CLASS) !== isOp) post.classList.toggle(OP_POST_CLASS, isOp);
     });
   }
 
   function addReplyJumpLinks() {
     document.querySelectorAll('article[id^="post_"]').forEach((post) => {
       const replyToTab = post.querySelector('.post-infos .reply-to-tab');
-      if (!replyToTab || replyToTab.previousElementSibling?.classList.contains(JUMP_CLASS)) return;
+      if (!replyToTab) return;
+      const prev = replyToTab.previousElementSibling;
+      let existing = prev && (prev.classList.contains(JUMP_CLASS) || prev.dataset.ldTleJump === '1') ? prev : null;
+      if (existing) {
+        const className = `${JUMP_CLASS} post-info arrow`;
+        if (existing.className !== className) existing.className = className;
+        return;
+      }
       const btn = document.createElement('a');
+      btn.dataset.ldTleJump = '1';
       btn.className = `${JUMP_CLASS} post-info arrow`;
       btn.href = '#';
       btn.title = '跳到被回复的帖子';
@@ -2293,10 +2397,10 @@
       document.querySelectorAll(NAME_SEL).forEach(enhanceBadge);
       enhanceWelfareBadge();
       weakenPromoRows();
+      enhancePosters();
       markLonelyTopics();
       markStaleTopics();
       injectTimes();
-      enhancePosters();
       enhanceOpPosts();
       addReplyJumpLinks();
       applyMarks();
@@ -2343,12 +2447,25 @@
     }, 250);
   }
 
+  function classMutationAffectsScript(el, oldValue) {
+    if (oldValue == null) return true;
+    const current = (el && el.getAttribute && el.getAttribute('class')) || '';
+    if (el && el.matches && el.matches('article[id^="post_"]')
+      && (/topic-owner/.test(oldValue) || /topic-owner/.test(current))) return true;
+    const oldCustom = oldValue.split(/\s+/).filter((name) => name.startsWith('ld-tle-'));
+    if (!oldCustom.length) return false;
+    const currentTokens = current.split(/\s+/);
+    return oldCustom.some((name) => !currentTokens.includes(name));
+  }
+
   function isRelevantMutation(mutation) {
     const target = mutation.target;
     const el = target && target.nodeType === 1 ? target : target && target.parentElement;
     if (el && el.closest && el.closest(IGNORED_MUTATION_SEL)) return false;
     if (mutation.type === 'attributes') {
-      return !!(el && el.closest && el.closest(RELEVANT_ROOT_SEL));
+      if (!el || !el.closest || !el.closest(RELEVANT_ROOT_SEL)) return false;
+      if (mutation.attributeName === 'class') return classMutationAffectsScript(el, mutation.oldValue);
+      return true;
     }
     if (el && el.closest && el.closest(RELEVANT_ROOT_SEL)) return true;
     for (const node of mutation.addedNodes || []) {
@@ -2391,6 +2508,7 @@
       mutationObserver.observe(row, {
         attributes: true,
         attributeFilter: ['class'],
+        attributeOldValue: true,
         subtree: true,
       });
     });
@@ -2398,6 +2516,7 @@
       mutationObserver.observe(post, {
         attributes: true,
         attributeFilter: ['class'],
+        attributeOldValue: true,
       });
     });
     observerActive = true;
@@ -3080,12 +3199,22 @@
       resizeRefreshTimer = null;
     }
   });
+  window.addEventListener('storage', (event) => {
+    if (event.key !== SUSPEND_KEY && event.key !== OP_AVATAR_MOVE_KEY) return;
+    try {
+      suspendedCached = localStorage.getItem(SUSPEND_KEY) === '1';
+      opAvatarMoveCached = localStorage.getItem(OP_AVATAR_MOVE_KEY) !== '0';
+    } catch (e) { /* ignore */ }
+    document.documentElement.classList.toggle(SUSPEND_CLASS, suspendedCached);
+    updateFabState();
+    processWithRetries();
+  });
   // Low-frequency fallback for state that is not announced by DOM mutations.
   setInterval(() => {
     if (document.visibilityState !== 'visible' || isSuspended()) return;
     if (!document.querySelector(RELEVANT_ROOT_SEL)) return;
     scheduleProcessing();
-  }, 20000);
+  }, 60000);
   document.addEventListener('click', (e) => {
     if (pickerEl && !pickerEl.contains(e.target) && !e.target.closest('.' + MARK_ADD)) closePicker();
   });
