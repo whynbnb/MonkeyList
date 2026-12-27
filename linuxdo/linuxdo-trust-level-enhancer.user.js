@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LinuxDo Trust Level Enhancer
 // @namespace    https://linux.do/
-// @version      0.74.2
+// @version      0.74.3
 // @description  Strengthen trust level display on linux.do topic lists by turning the LvN portion of category badges into prominent colored chips, accenting rows by trust level, de-emphasizing promotional topics, surfacing the post creation date inside the activity column, moving the original poster's avatar to the start of the topic title, emphasizing the original poster (楼主) on topic pages, marking topics with no replies, and dimming topics older than a week. Customizable user-mark categories can each carry a group note (plus an optional per-user note) that is marked with a small dot on the label and revealed in a styled tooltip on hover, override all other row/post effects, and can be imported, exported, merged, and deduplicated from a manage panel. Keyword rules can each toggle whether letter case is ignored (on by default) and can highlight the matched keyword inside the topic title. An advanced master switch can temporarily suspend every page effect without touching saved data.
 // @match        https://linux.do/*
 // @noframes
@@ -16,7 +16,7 @@
   // linux.do pages; they must not receive styles, enhancements or the FAB.
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = '0.74.2';
+  const SCRIPT_VERSION = '0.74.3';
   const STYLE_ID = 'ld-tle-style';
   const CHIP_CLASS = 'ld-tle-chip';
   const ROW_CLASS = 'ld-tle-row';
@@ -2485,6 +2485,8 @@
         background: #8250df;
         font: 600 11px/18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         vertical-align: middle;
+        position: relative;
+        top: -1px;
       }
       article.${OP_POST_CLASS} {
         box-shadow: inset 2px 0 0 #8250df !important;
@@ -2576,9 +2578,11 @@
         color: #fff;
         font: 600 11px/20px ui-sans-serif, system-ui, sans-serif;
         vertical-align: middle;
+        position: relative;
+        top: -1px;
         box-sizing: border-box;
       }
-      .${MARK_ROW} > .${MARK_BADGE} { margin: 0; }
+      .${MARK_ROW} > .${MARK_BADGE} { margin: 0; top: 0; }
       /* A small dot marks a label that carries a note; the note shows on hover. */
       [data-ld-tle-note="1"] { position: relative; }
       [data-ld-tle-note="1"]::after {
@@ -3023,7 +3027,7 @@
           tr.${EFFECT_CLASS}--tag-highlight:not(.ld-tle-welfare-only) .ld-tle-keyword-match .badge-category__name { color: var(--ld-tle-tag-color) !important; }
          tr.${EFFECT_CLASS}--tag-highlight.ld-tle-welfare-only .badge-category { color: var(--ld-tle-tag-color) !important; background: color-mix(in srgb, var(--ld-tle-tag-color) 18%, transparent) !important; border-color: var(--ld-tle-tag-color) !important; }
          tr.${EFFECT_CLASS}--${effect.id} .link-top-line::after {
-          ${effect.kind === 'badge' ? `content: '${effect.label.replace(/['\\]/g, '\\$&')}'; display: inline-flex; margin-left: 6px; padding: 0 6px; border-radius: 3px; color: ${fg}; background: ${effect.color}; font-size: 10px; line-height: 16px;` : ''}
+          ${effect.kind === 'badge' ? `content: '${effect.label.replace(/['\\]/g, '\\$&')}'; display: inline-flex; align-items: center; height: 16px; margin-left: 6px; padding: 0 6px; border-radius: 3px; color: ${fg}; background: ${effect.color}; font-size: 10px; line-height: 1; vertical-align: middle; position: relative; top: -1px; box-sizing: border-box;` : ''}
         }
           tr.${EFFECT_CLASS}--${effect.id}:hover td { ${dim ? `opacity: ${Math.min(1, opacity + 0.25)} !important; filter: grayscale(.35) !important;` : ''} }
           tr.${EFFECT_CLASS}--${effect.id}:hover .link-top-line > a,
