@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LinuxDo Trust Level Enhancer
 // @namespace    https://linux.do/
-// @version      0.75.3
+// @version      0.75.4
 // @description  Strengthen trust level display on linux.do topic lists by turning the LvN portion of category badges into prominent colored chips, accenting rows by trust level, de-emphasizing promotional topics, surfacing the post creation date inside the activity column, moving the original poster's avatar to the start of the topic title, emphasizing the original poster (楼主) on topic pages, marking topics with no replies, and dimming topics older than a week. Customizable user-mark categories can each carry a group note (plus an optional per-user note) that is marked with a small dot on the label and revealed in a styled tooltip on hover, override all other row/post effects, and can be imported, exported, merged, and deduplicated from a manage panel. Keyword rules can each toggle whether letter case is ignored (on by default) and can highlight the matched keyword inside the topic title. An advanced master switch can temporarily suspend every page effect without touching saved data.
 // @match        https://linux.do/*
 // @noframes
@@ -16,7 +16,7 @@
   // linux.do pages; they must not receive styles, enhancements or the FAB.
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = '0.75.3';
+  const SCRIPT_VERSION = '0.75.4';
   const STYLE_ID = 'ld-tle-style';
   const CHIP_CLASS = 'ld-tle-chip';
   const ROW_CLASS = 'ld-tle-row';
@@ -78,8 +78,71 @@
   const RELEVANT_ROOT_SEL = `tr.topic-list-item, article[id^="post_"], ${USER_CARD_SEL}, .discourse-boosts__list`;
   const IGNORED_MUTATION_SEL = '.ld-tle-panel, .ld-tle-picker, .ld-tle-fab, .d-editor, #reply-control, .chat-drawer, .fk-d-menu, .tippy-box, .modal-container';
 
+  function normalizeItemId(value) {
+    return String(value == null ? '' : value).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  }
+
+  function normalizeText(value) {
+    return String(value == null ? '' : value).trim();
+  }
+
+  function normalizeHexColor(value, fallback = '') {
+    let text = String(value == null ? '' : value).trim();
+    if (!text) return fallback;
+    if (/^(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(text)) text = '#' + text;
+    if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(text)) return fallback;
+    text = text.toLowerCase();
+    if (text.length === 4) text = '#' + text.slice(1).split('').map((ch) => ch + ch).join('');
+    return text;
+  }
+
+  function normalizeNumber(value, fallback) {
+    if (value == null || value === '') return fallback;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : fallback;
+  }
+
+  function normalizeBool(value, fallback) {
+    if (value === false || value === 0 || value === '0') return false;
+    if (value === true || value === 1 || value === '1') return true;
+    if (typeof value === 'string') {
+      const text = value.trim().toLowerCase();
+      if (['false', 'off', 'no'].includes(text)) return false;
+      if (['true', 'on', 'yes'].includes(text)) return true;
+    }
+    return fallback;
+  }
+
+  function normalizeUsername(value) {
+    let name = normalizeText(value);
+    if (!name) return '';
+    if (/%[0-9a-f]{2}/i.test(name)) {
+      try { name = decodeURIComponent(name); } catch (e) { /* keep raw */ }
+    }
+    return name.replace(/^@+/, '').trim().toLowerCase();
+  }
+
   function libraryEffectIds(ids) {
-    return [...new Set((Array.isArray(ids) ? ids : []).filter((id) => EFFECT_LIBRARY_IDS.has(id)))];
+    const list = Array.isArray(ids)
+      ? ids
+      : ids == null ? [] : typeof ids === 'string' ? [ids]
+        : typeof ids[Symbol.iterator] === 'function' ? [...ids] : [ids];
+    return [...new Set(list.map((id) => normalizeItemId(id)).filter((id) => EFFECT_LIBRARY_IDS.has(id)))];
+  }
+
+  function itemTime(item) {
+    if (!item || typeof item !== 'object') return 0;
+    return safeTime(item.updatedAt != null ? item.updatedAt : item.at, 0);
+  }
+
+  function safeTime(value, fallback = 0) {
+    const time = Number(value);
+    if (Number.isFinite(time) && time > 0) return time;
+    if (typeof value === 'string') {
+      const parsed = Date.parse(value);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return fallback;
   }
 
   let opUserId = null;
@@ -105,25 +168,27 @@
 
   function normalizeCat(raw) {
     if (!raw || typeof raw !== 'object') return null;
-    const id = String(raw.id || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-    const label = String(raw.label || '').trim();
-    const hint = String(raw.hint || '').trim();
+    let id = normalizeItemId(raw.id);
+    let label = normalizeText(raw.label);
+    if (!id && label) id = slugify(label);
+    if (!label && id) label = id;
     if (!id || !label) return null;
+    const hint = normalizeText(raw.hint);
     const effectIds = libraryEffectIds(raw.effectIds);
-    const color = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw.color || '') ? raw.color : '';
-    const priority = Number.isFinite(Number(raw.priority)) ? Number(raw.priority) : 10000;
-    const updatedAt = Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0;
-    return { id, label, effectIds, color, priority, hint, note: String(raw.note || '').trim(), updatedAt };
+    const color = normalizeHexColor(raw.color, '');
+    const priority = normalizeNumber(raw.priority, 10000);
+    const updatedAt = safeTime(raw.updatedAt, 0);
+    return { id, label, effectIds, color, priority, hint, note: normalizeText(raw.note), updatedAt };
   }
 
   function loadCats() {
     try {
       const stored = localStorage.getItem(CATS_KEY);
-      if (stored == null) return DEFAULT_CATS.map((c) => ({ ...c }));
+      if (stored == null) return DEFAULT_CATS.map((c) => ({ ...c, updatedAt: 0 }));
       const raw = JSON.parse(stored);
-      return Array.isArray(raw) ? raw.map(normalizeCat).filter(Boolean) : DEFAULT_CATS.map((c) => ({ ...c }));
+      return Array.isArray(raw) ? raw.map(normalizeCat).filter(Boolean) : DEFAULT_CATS.map((c) => ({ ...c, updatedAt: 0 }));
     } catch (e) {
-      return DEFAULT_CATS.map((c) => ({ ...c }));
+      return DEFAULT_CATS.map((c) => ({ ...c, updatedAt: 0 }));
     }
   }
 
@@ -137,20 +202,23 @@
 
   function normalizeEffect(raw) {
     if (!raw || typeof raw !== 'object') return null;
-    const id = String(raw.id || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-    const label = String(raw.label || '').trim();
-    const color = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw.color || '') ? raw.color : '#6e7681';
-    const mode = ['normal', 'tint', 'dim'].includes(raw.mode) ? raw.mode : 'normal';
+    let id = normalizeItemId(raw.id);
+    let label = normalizeText(raw.label);
+    if (!id && label) id = slugify(label, 'effect-');
+    if (!label && id) label = id;
     if (!id || !label) return null;
+    const color = normalizeHexColor(raw.color, '#6e7681');
+    const mode = ['normal', 'tint', 'dim'].includes(raw.mode) ? raw.mode : 'normal';
+    const opacityValue = normalizeNumber(raw.opacity, null);
     return {
       id, label, color, mode,
       kind: ['none', 'color', 'tag', 'title', 'fade', 'strike', 'mosaic', 'badge'].includes(raw.kind) ? raw.kind : 'color',
-      priority: Number.isFinite(Number(raw.priority)) ? Number(raw.priority) : 0,
-      opacity: Number.isFinite(Number(raw.opacity)) ? Math.max(0.1, Math.min(1, Number(raw.opacity))) : undefined,
-      hint: String(raw.hint || '').trim(),
-      builtin: !!raw.builtin,
-      enabled: raw.enabled !== false,
-      updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0,
+      priority: normalizeNumber(raw.priority, 0),
+      opacity: opacityValue == null ? undefined : Math.max(0.1, Math.min(1, opacityValue)),
+      hint: normalizeText(raw.hint),
+      builtin: normalizeBool(raw.builtin, false),
+      enabled: normalizeBool(raw.enabled, true),
+      updatedAt: safeTime(raw.updatedAt, 0),
     };
   }
 
@@ -205,16 +273,13 @@
   function loadKeywordRules() {
     try {
       const raw = JSON.parse(localStorage.getItem(KEYWORDS_KEY) || '[]');
-      return Array.isArray(raw) ? raw.filter((r) => r && r.keyword && Array.isArray(r.effectIds)).map((r, index) => ({
-        id: String(r.id || `rule-${index + 1}`),
-        keyword: String(r.keyword).trim(),
-        effectIds: libraryEffectIds(r.effectIds).filter((id) => getEffect(id)),
-        color: /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(r.color || '') ? r.color : '#0969da',
-        priority: Number.isFinite(Number(r.priority)) ? Number(r.priority) : 5000,
-        ignoreCase: r.ignoreCase !== false,
-        enabled: r.enabled !== false,
-        updatedAt: Number.isFinite(Number(r.updatedAt)) ? Number(r.updatedAt) : 0,
-      })) : [];
+      if (!Array.isArray(raw)) return [];
+      return raw.map((rule, index) => {
+        const normalized = normalizeRule(rule, 0);
+        if (!normalized) return null;
+        if (!normalized.id) normalized.id = `rule-${index + 1}`;
+        return normalized;
+      }).filter(Boolean);
     } catch (e) {
       return [];
     }
@@ -461,15 +526,27 @@
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
       const out = {};
       for (const [k, v] of Object.entries(raw)) {
-        const user = String(k).trim().toLowerCase();
-        const groups = normalizeMarkGroups(v && v.groups);
-        if (user && groups.length) {
-          out[user] = {
-            groups,
-            note: (v && v.note) || '',
-            at: (v && v.at) || Date.now(),
-          };
+        const user = normalizeUsername(k);
+        const record = v && typeof v === 'object' ? v : { level: v };
+        const legacyLevel = record.level || record.effect || record.mark || record.tag;
+        const rawGroups = Array.isArray(record.groups)
+          ? record.groups
+          : legacyLevel ? [{ id: legacyLevel, reason: '' }] : [];
+        const groups = normalizeMarkGroups(rawGroups);
+        if (!user || !groups.length) continue;
+        const note = normalizeText(record.note);
+        const at = safeTime(record.at, Date.now());
+        const prev = out[user];
+        if (!prev) {
+          out[user] = { groups, note, at };
+          continue;
         }
+        const incomingNewer = at > prev.at;
+        out[user] = {
+          groups: normalizeMarkGroups([...(incomingNewer ? groups : prev.groups), ...(incomingNewer ? prev.groups : groups)]),
+          note: incomingNewer ? note : prev.note,
+          at: Math.max(prev.at, at),
+        };
       }
       return out;
     } catch (e) {
@@ -487,7 +564,7 @@
   }
 
   function setMark(username, level, note, opts) {
-    const user = String(username || '').trim().toLowerCase();
+    const user = normalizeUsername(username);
     if (!user) return;
     if (!level) {
       delete marks[user];
@@ -515,7 +592,7 @@
   }
 
   function setMarkGroups(username, groups, note) {
-    const user = String(username || '').trim().toLowerCase();
+    const user = normalizeUsername(username);
     const normalized = normalizeMarkGroups(groups);
     if (!user || !normalized.length) return;
     marks[user] = { groups: normalized, note: String(note || ''), at: Date.now() };
@@ -526,13 +603,16 @@
 
   function normalizeMarkGroups(groups, availableCatIds) {
     const seen = new Set();
-    const available = availableCatIds ? new Set(availableCatIds) : null;
-    return (Array.isArray(groups) ? groups : []).map((group) => {
-      const id = typeof group === 'string' ? group : group && group.id;
-      const reason = typeof group === 'object' && group ? group.reason : '';
-      return { id: String(id || ''), reason: String(reason || '').trim() };
+    const available = availableCatIds ? new Set([...availableCatIds].map((id) => normalizeItemId(id))) : null;
+    const list = Array.isArray(groups) ? groups : groups == null ? [] : [groups];
+    return list.map((group) => {
+      const rawId = typeof group === 'string'
+        ? group
+        : group && (group.id != null ? group.id : (group.groupId != null ? group.groupId : (group.cat != null ? group.cat : group.value)));
+      const rawReason = typeof group === 'object' && group ? (group.reason != null ? group.reason : (group.note != null ? group.note : '')) : '';
+      return { id: normalizeItemId(rawId), reason: normalizeText(rawReason) };
     }).filter((group) => {
-      if ((available ? !available.has(group.id) : !getCat(group.id)) || seen.has(group.id)) return false;
+      if (!group.id || (available ? !available.has(group.id) : !getCat(group.id)) || seen.has(group.id)) return false;
       seen.add(group.id);
       return true;
     });
@@ -970,23 +1050,6 @@
     }, null, 2);
   }
 
-  function itemTime(item) {
-    if (!item || typeof item !== 'object') return 0;
-    const raw = item.updatedAt != null ? item.updatedAt : item.at;
-    const time = Number(raw);
-    return Number.isFinite(time) && time > 0 ? time : 0;
-  }
-
-  function safeTime(value, fallback = 0) {
-    const time = Number(value);
-    if (Number.isFinite(time) && time > 0) return time;
-    if (typeof value === 'string') {
-      const parsed = Date.parse(value);
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    }
-    return fallback;
-  }
-
   function validEffectIds(ids) {
     return libraryEffectIds(ids).filter((id) => !!getEffect(id));
   }
@@ -1001,20 +1064,29 @@
 
   function normalizeRule(raw, fallbackTime) {
     if (!raw || typeof raw !== 'object') return null;
-    const keyword = String(raw.keyword || '').trim();
+    const keyword = normalizeText(raw.keyword);
     if (!keyword) return null;
     const effectIds = validEffectIds(raw.effectIds);
-    if (!effectIds.length) return null;
     return {
-      id: String(raw.id || '').trim(),
+      id: normalizeText(raw.id),
       keyword,
       effectIds,
-      color: /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw.color || '') ? raw.color : '#0969da',
-      priority: Number.isFinite(Number(raw.priority)) ? Number(raw.priority) : 5000,
-      ignoreCase: raw.ignoreCase !== false,
-      enabled: raw.enabled !== false,
+      color: normalizeHexColor(raw.color, '#0969da'),
+      priority: normalizeNumber(raw.priority, 5000),
+      ignoreCase: normalizeBool(raw.ignoreCase, true),
+      enabled: effectIds.length ? normalizeBool(raw.enabled, true) : false,
       updatedAt: safeTime(raw.updatedAt, fallbackTime || 0),
     };
+  }
+
+  function dedupeLatestById(items) {
+    const byId = new Map();
+    items.forEach((item) => {
+      if (!item || !item.id) return;
+      const prev = byId.get(item.id);
+      if (!prev || itemTime(item) > itemTime(prev)) byId.set(item.id, item);
+    });
+    return [...byId.values()];
   }
 
   function uniqueRuleId(preferred, exists) {
@@ -1038,15 +1110,16 @@
     const currentEffects = validEffectIds(current.effectIds);
     const next = {
       id: current.id,
-      keyword: String(incoming.keyword || current.keyword || '').trim(),
+      keyword: normalizeText(incoming.keyword || current.keyword),
       effectIds: incomingEffects.length ? incomingEffects : currentEffects,
-      color: /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(incoming.color || '') ? incoming.color : current.color,
-      priority: Number.isFinite(Number(incoming.priority)) ? Number(incoming.priority) : current.priority,
-      ignoreCase: typeof incoming.ignoreCase === 'boolean' ? incoming.ignoreCase : current.ignoreCase !== false,
-      enabled: typeof incoming.enabled === 'boolean' ? incoming.enabled : current.enabled !== false,
+      color: normalizeHexColor(incoming.color, current.color || '#0969da'),
+      priority: normalizeNumber(incoming.priority, current.priority),
+      ignoreCase: normalizeBool(incoming.ignoreCase, current.ignoreCase !== false),
+      enabled: normalizeBool(incoming.enabled, current.enabled !== false),
       updatedAt: replace ? (incomingTime || Date.now()) : Math.max(currentTime, incomingTime),
     };
-    if (!next.keyword || !next.effectIds.length) return false;
+    if (!next.keyword) return false;
+    if (!next.effectIds.length) next.enabled = false;
     Object.assign(current, next);
     return true;
   }
@@ -1073,27 +1146,33 @@
   }
 
   function parseImport(text) {
-    const data = JSON.parse(text);
+    const data = JSON.parse(String(text == null ? '' : text).replace(/^\uFEFF/, ''));
     if (!data || typeof data !== 'object') throw new Error('Invalid export');
     const exportedAt = safeTime(data.exportedAt, 0);
-    const importedEffects = Array.isArray(data.effects) ? data.effects.map((raw) => {
+    const rawEffects = Array.isArray(data.effects) ? data.effects
+      : Array.isArray(data.topicEffects) ? data.topicEffects : [];
+    const rawCats = Array.isArray(data.cats) ? data.cats
+      : Array.isArray(data.groups) ? data.groups : [];
+    const rawRules = Array.isArray(data.keywordRules) ? data.keywordRules
+      : Array.isArray(data.rules) ? data.rules : [];
+    const importedEffects = dedupeLatestById(rawEffects.map((raw) => {
       const effect = normalizeEffect(raw);
       if (effect) effect.updatedAt = safeTime(effect.updatedAt, exportedAt);
       return effect;
-    }).filter(Boolean) : [];
-    const importedCats = Array.isArray(data.cats) ? data.cats.map((raw) => {
+    }).filter(Boolean));
+    const importedCats = dedupeLatestById(rawCats.map((raw) => {
       const cat = normalizeCat(raw);
       if (cat) {
         cat.updatedAt = safeTime(cat.updatedAt, exportedAt);
         cat.effectIds = catEffectIds(cat.effectIds, []);
       }
       return cat;
-    }).filter(Boolean) : [];
-    const importedRules = Array.isArray(data.keywordRules) ? data.keywordRules
+    }).filter(Boolean));
+    const importedRules = sanitizeRuleList(rawRules
       .map((raw) => normalizeRule(raw, exportedAt))
-      .filter(Boolean) : [];
+      .filter(Boolean));
     let source = data;
-    if (!Array.isArray(data) && data.marks && typeof data.marks === 'object' && !Array.isArray(data.marks)) source = data.marks;
+    if (!Array.isArray(data) && data.marks != null && typeof data.marks === 'object') source = data.marks;
     if (!source || typeof source !== 'object') throw new Error('Invalid export');
     const entries = Array.isArray(source)
       ? source
@@ -1102,24 +1181,39 @@
         ...(value && typeof value === 'object' ? value : { level: value }),
       }));
     const availableCatIds = new Set([...cats, ...importedCats].map((cat) => cat.id));
-    const parsed = [];
+    const parsedByUser = new Map();
     for (const item of entries) {
-      const record = item && typeof item === 'object' ? item : {};
-      const username = String(record.username || record.user || record.name || '').trim().toLowerCase();
-      const legacyLevel = record.level || record.effect || record.mark || record.tag;
-      const rawGroups = Array.isArray(record.groups)
+      const record = typeof item === 'string' ? { username: item } : (item && typeof item === 'object' ? item : {});
+      const username = normalizeUsername(record.username || record.user || record.name || record.author || record.handle);
+      const legacyLevel = record.level || record.effect || record.mark || record.tag || record.group || record.cat;
+      const rawGroups = record.groups != null
         ? record.groups
-        : legacyLevel ? [{ id: legacyLevel, reason: '' }] : [];
+        : legacyLevel != null ? legacyLevel : [];
       const groups = normalizeMarkGroups(rawGroups, availableCatIds);
       if (!username || !groups.length) continue;
-      parsed.push({
+      const next = {
         username,
         groups,
-        note: String(record.note || ''),
+        note: normalizeText(record.note),
         at: safeTime(record.at, exportedAt) || Date.now(),
+      };
+      const prev = parsedByUser.get(username);
+      if (!prev) {
+        parsedByUser.set(username, next);
+        continue;
+      }
+      const incomingNewer = next.at > prev.at;
+      parsedByUser.set(username, {
+        username,
+        groups: normalizeMarkGroups([
+          ...(incomingNewer ? next.groups : prev.groups),
+          ...(incomingNewer ? prev.groups : next.groups),
+        ], availableCatIds),
+        note: incomingNewer ? next.note : prev.note,
+        at: Math.max(prev.at, next.at),
       });
     }
-    return { parsed, importedEffects, importedCats, importedRules };
+    return { parsed: [...parsedByUser.values()], importedEffects, importedCats, importedRules };
   }
 
   function mergeImported(parsed, importedEffects, importedCats, importedRules, mode) {
@@ -1633,12 +1727,13 @@
     });
   }
 
-  function slugify(label) {
-    const ascii = String(label || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  function slugify(label, prefix = 'cat-') {
+    const text = String(label || '');
+    const ascii = text.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     if (ascii) return ascii.slice(0, 24);
     let h = 0;
-    for (let i = 0; i < label.length; i++) h = ((h << 5) - h + label.charCodeAt(i)) | 0;
-    return 'cat-' + (h >>> 0).toString(36);
+    for (let i = 0; i < text.length; i++) h = ((h << 5) - h + text.charCodeAt(i)) | 0;
+    return prefix + (h >>> 0).toString(36);
   }
 
   function updateGroup(id, patch) {
@@ -1646,7 +1741,10 @@
     if (!group) return;
     if (patch.label != null && String(patch.label).trim()) group.label = String(patch.label).trim();
     if (patch.effectIds) group.effectIds = libraryEffectIds(patch.effectIds).filter((effectId) => getEffect(effectId));
-    if (patch.color && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(patch.color)) group.color = patch.color;
+    if (patch.color) {
+      const normalizedColor = normalizeHexColor(patch.color, '');
+      if (normalizedColor) group.color = normalizedColor;
+    }
     if (patch.priority != null && Number.isFinite(Number(patch.priority))) group.priority = Number(patch.priority);
     if (patch.note != null) group.note = String(patch.note).trim();
     group.updatedAt = Date.now();

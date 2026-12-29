@@ -8,7 +8,7 @@
 
 | 脚本 | 作用站点 | 版本 | 文件 |
 | --- | --- | --- | --- |
-| LinuxDo Trust Level Enhancer | linux.do | 0.75.3 | [`linuxdo/linuxdo-trust-level-enhancer.user.js`](linuxdo/linuxdo-trust-level-enhancer.user.js) |
+| LinuxDo Trust Level Enhancer | linux.do | 0.75.4 | [`linuxdo/linuxdo-trust-level-enhancer.user.js`](linuxdo/linuxdo-trust-level-enhancer.user.js) |
 | GitHub Release Asset Navigator | github.com 的 Releases 页面 | 0.7.2 | [`github/github-release-assets.user.js`](github/github-release-assets.user.js) |
 | New API 常规 TPS（不含首字） | New API 的 `/usage-logs` 页面 | 1.2.1 | [`newapi/newapi-conventional-tps.user.js`](newapi/newapi-conventional-tps.user.js) |
 | Bilibili Header Simplifier | bilibili.com 及常用子域名 | 0.8.1 | [`bilibili/bilibili-header-simplifier.user.js`](bilibili/bilibili-header-simplifier.user.js) |
@@ -42,7 +42,7 @@
   - 支持给单个用户添加备注，以及记录用户绑定到某分组的原因。
   - 标签悬停提示会显示全部内容：`分组备注`、`用户备注`、`绑定原因`（按存在项分行展示），有备注时标签右上角显示提示圆点。
   - 用户标记会覆盖其他行/帖子效果。
-  - 面板内支持标记的导入、导出、合并、去重与分组管理；合并导入会按更新时间对各分组、效果和关键词规则做差异化合并，冲突项采用最新记录，并自动校验引用，避免覆盖或产生无效数据。
+  - 面板内支持标记的导入、导出、合并、去重与分组管理；导入时会自动规整数据（统一颜色与 ID、清理空白和重复项、兼容常见旧字段格式），合并时按更新时间对各分组、效果和关键词规则做差异化合并，冲突项采用最新记录，并自动校验引用，避免覆盖或产生无效数据。
 - **关键词规则**：为标题匹配关键词并高亮，可单独设置是否忽略大小写。
 - **临时关闭全部效果**：
   - 右键点击右下角悬浮的「标记」按钮可一键暂停/恢复所有页面效果；暂停时按钮变灰并带删除线提示，左键仍可打开设置面板。
