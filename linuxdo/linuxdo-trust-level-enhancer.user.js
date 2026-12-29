@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LinuxDo Trust Level Enhancer
 // @namespace    https://linux.do/
-// @version      0.75.1
+// @version      0.75.2
 // @description  Strengthen trust level display on linux.do topic lists by turning the LvN portion of category badges into prominent colored chips, accenting rows by trust level, de-emphasizing promotional topics, surfacing the post creation date inside the activity column, moving the original poster's avatar to the start of the topic title, emphasizing the original poster (楼主) on topic pages, marking topics with no replies, and dimming topics older than a week. Customizable user-mark categories can each carry a group note (plus an optional per-user note) that is marked with a small dot on the label and revealed in a styled tooltip on hover, override all other row/post effects, and can be imported, exported, merged, and deduplicated from a manage panel. Keyword rules can each toggle whether letter case is ignored (on by default) and can highlight the matched keyword inside the topic title. An advanced master switch can temporarily suspend every page effect without touching saved data.
 // @match        https://linux.do/*
 // @noframes
@@ -16,7 +16,7 @@
   // linux.do pages; they must not receive styles, enhancements or the FAB.
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = '0.75.1';
+  const SCRIPT_VERSION = '0.75.2';
   const STYLE_ID = 'ld-tle-style';
   const CHIP_CLASS = 'ld-tle-chip';
   const ROW_CLASS = 'ld-tle-row';
@@ -74,7 +74,8 @@
   const NAME_SEL = '.badge-category__name';
   const PROMO_TAGS = ['高级推广'];
   const LOTTERY_TAGS = ['抽奖'];
-  const RELEVANT_ROOT_SEL = 'tr.topic-list-item, article[id^="post_"], #user-card, .user-card, .d-user-card, .discourse-boosts__list';
+  const USER_CARD_SEL = '#user-card, .user-card, .d-user-card';
+  const RELEVANT_ROOT_SEL = `tr.topic-list-item, article[id^="post_"], ${USER_CARD_SEL}, .discourse-boosts__list`;
   const IGNORED_MUTATION_SEL = '.ld-tle-panel, .ld-tle-picker, .ld-tle-fab, .d-editor, #reply-control, .chat-drawer, .fk-d-menu, .tippy-box, .modal-container';
 
   function libraryEffectIds(ids) {
@@ -640,7 +641,7 @@
       }
       // User cards always need decoration so the "标记" button stays available
       // even when no user has been marked yet.
-      document.querySelectorAll('#user-card, .user-card, .d-user-card').forEach((card) => {
+      document.querySelectorAll(USER_CARD_SEL).forEach((card) => {
         const name = cardUsername(card);
         decorateUserCard(card, name, getMark(name));
       });
@@ -809,7 +810,12 @@
 
   function attachCardMarkButton(card, username) {
     const controls = card.querySelector('.usercard-controls');
-    if (!controls || !username || controls.querySelector('.' + MARK_ADD)) return;
+    if (!controls || !username) return;
+    const existing = controls.querySelector('.' + MARK_ADD);
+    if (existing) {
+      if (existing.dataset.ldTleUser !== username) existing.dataset.ldTleUser = username;
+      return;
+    }
     const item = document.createElement('li');
     item.className = 'ld-tle-mark-control';
     const button = document.createElement('button');
@@ -817,10 +823,11 @@
     button.className = 'btn btn-icon-text btn-default ' + MARK_ADD;
     button.title = '标记用户';
     button.textContent = '标记';
+    button.dataset.ldTleUser = username;
     button.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      openPicker(username, button);
+      openPicker(button.dataset.ldTleUser || username, button);
     });
     item.append(button);
     controls.append(item);
@@ -2461,18 +2468,21 @@
   function isRelevantMutation(mutation) {
     const target = mutation.target;
     const el = target && target.nodeType === 1 ? target : target && target.parentElement;
-    if (el && el.closest && el.closest(IGNORED_MUTATION_SEL)) return false;
+    if (el && el.closest && el.closest(USER_CARD_SEL)
+      && !el.closest('.ld-tle-panel, .ld-tle-picker')) return true;
+    const ignored = !!(el && el.closest && el.closest(IGNORED_MUTATION_SEL));
     if (mutation.type === 'attributes') {
-      if (!el || !el.closest || !el.closest(RELEVANT_ROOT_SEL)) return false;
+      if (ignored || !el || !el.closest || !el.closest(RELEVANT_ROOT_SEL)) return false;
       if (mutation.attributeName === 'class') return classMutationAffectsScript(el, mutation.oldValue);
       return true;
     }
-    if (el && el.closest && el.closest(RELEVANT_ROOT_SEL)) return true;
     for (const node of mutation.addedNodes || []) {
       if (node.nodeType !== 1) continue;
       if ((node.matches && node.matches(RELEVANT_ROOT_SEL))
         || (node.querySelector && node.querySelector(RELEVANT_ROOT_SEL))) return true;
     }
+    if (ignored) return false;
+    if (el && el.closest && el.closest(RELEVANT_ROOT_SEL)) return true;
     return false;
   }
 
@@ -2517,6 +2527,18 @@
         attributes: true,
         attributeFilter: ['class'],
         attributeOldValue: true,
+      });
+    });
+    // Hover user cards are reused across users and often updated only through
+    // attributes, text or visibility classes; watch them closely so the mark
+    // button is restored for every user on the page.
+    document.querySelectorAll(USER_CARD_SEL).forEach((card) => {
+      mutationObserver.observe(card, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['class', 'href', 'title', 'src', 'data-user-card', 'data-username'],
       });
     });
     observerActive = true;

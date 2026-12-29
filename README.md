@@ -8,7 +8,7 @@
 
 | 脚本 | 作用站点 | 版本 | 文件 |
 | --- | --- | --- | --- |
-| LinuxDo Trust Level Enhancer | linux.do | 0.75.1 | [`linuxdo/linuxdo-trust-level-enhancer.user.js`](linuxdo/linuxdo-trust-level-enhancer.user.js) |
+| LinuxDo Trust Level Enhancer | linux.do | 0.75.2 | [`linuxdo/linuxdo-trust-level-enhancer.user.js`](linuxdo/linuxdo-trust-level-enhancer.user.js) |
 | GitHub Release Asset Navigator | github.com 的 Releases 页面 | 0.7.2 | [`github/github-release-assets.user.js`](github/github-release-assets.user.js) |
 | New API 常规 TPS（不含首字） | New API 的 `/usage-logs` 页面 | 1.2.1 | [`newapi/newapi-conventional-tps.user.js`](newapi/newapi-conventional-tps.user.js) |
 | Bilibili Header Simplifier | bilibili.com 及常用子域名 | 0.8.1 | [`bilibili/bilibili-header-simplifier.user.js`](bilibili/bilibili-header-simplifier.user.js) |
