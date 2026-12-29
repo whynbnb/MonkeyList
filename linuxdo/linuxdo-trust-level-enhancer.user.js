@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LinuxDo Trust Level Enhancer
 // @namespace    https://linux.do/
-// @version      0.75.0
+// @version      0.75.1
 // @description  Strengthen trust level display on linux.do topic lists by turning the LvN portion of category badges into prominent colored chips, accenting rows by trust level, de-emphasizing promotional topics, surfacing the post creation date inside the activity column, moving the original poster's avatar to the start of the topic title, emphasizing the original poster (楼主) on topic pages, marking topics with no replies, and dimming topics older than a week. Customizable user-mark categories can each carry a group note (plus an optional per-user note) that is marked with a small dot on the label and revealed in a styled tooltip on hover, override all other row/post effects, and can be imported, exported, merged, and deduplicated from a manage panel. Keyword rules can each toggle whether letter case is ignored (on by default) and can highlight the matched keyword inside the topic title. An advanced master switch can temporarily suspend every page effect without touching saved data.
 // @match        https://linux.do/*
 // @noframes
@@ -16,7 +16,7 @@
   // linux.do pages; they must not receive styles, enhancements or the FAB.
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = '0.75.0';
+  const SCRIPT_VERSION = '0.75.1';
   const STYLE_ID = 'ld-tle-style';
   const CHIP_CLASS = 'ld-tle-chip';
   const ROW_CLASS = 'ld-tle-row';
@@ -74,7 +74,7 @@
   const NAME_SEL = '.badge-category__name';
   const PROMO_TAGS = ['高级推广'];
   const LOTTERY_TAGS = ['抽奖'];
-  const RELEVANT_ROOT_SEL = 'tr.topic-list-item, article[id^="post_"], .user-card, .d-user-card, .discourse-boosts__list';
+  const RELEVANT_ROOT_SEL = 'tr.topic-list-item, article[id^="post_"], #user-card, .user-card, .d-user-card, .discourse-boosts__list';
   const IGNORED_MUTATION_SEL = '.ld-tle-panel, .ld-tle-picker, .ld-tle-fab, .d-editor, #reply-control, .chat-drawer, .fk-d-menu, .tippy-box, .modal-container';
 
   function libraryEffectIds(ids) {
@@ -638,12 +638,12 @@
           paintBadges(names, getMark(user), null);
         });
       }
-      if (hasMarks || document.querySelector('.' + MARK_ROW)) {
-        document.querySelectorAll('#user-card, .user-card, .d-user-card').forEach((card) => {
-          const name = cardUsername(card);
-          decorateUserCard(card, name, getMark(name));
-        });
-      }
+      // User cards always need decoration so the "标记" button stays available
+      // even when no user has been marked yet.
+      document.querySelectorAll('#user-card, .user-card, .d-user-card').forEach((card) => {
+        const name = cardUsername(card);
+        decorateUserCard(card, name, getMark(name));
+      });
       if (hasMarks || document.querySelector('.' + BOOST_MARK_CLASS)) decorateBoosts();
     } finally {
       observeDocument();
