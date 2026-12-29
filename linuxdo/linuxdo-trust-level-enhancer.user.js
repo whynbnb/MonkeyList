@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LinuxDo Trust Level Enhancer
 // @namespace    https://linux.do/
-// @version      0.75.2
+// @version      0.75.3
 // @description  Strengthen trust level display on linux.do topic lists by turning the LvN portion of category badges into prominent colored chips, accenting rows by trust level, de-emphasizing promotional topics, surfacing the post creation date inside the activity column, moving the original poster's avatar to the start of the topic title, emphasizing the original poster (楼主) on topic pages, marking topics with no replies, and dimming topics older than a week. Customizable user-mark categories can each carry a group note (plus an optional per-user note) that is marked with a small dot on the label and revealed in a styled tooltip on hover, override all other row/post effects, and can be imported, exported, merged, and deduplicated from a manage panel. Keyword rules can each toggle whether letter case is ignored (on by default) and can highlight the matched keyword inside the topic title. An advanced master switch can temporarily suspend every page effect without touching saved data.
 // @match        https://linux.do/*
 // @noframes
@@ -16,7 +16,7 @@
   // linux.do pages; they must not receive styles, enhancements or the FAB.
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = '0.75.2';
+  const SCRIPT_VERSION = '0.75.3';
   const STYLE_ID = 'ld-tle-style';
   const CHIP_CLASS = 'ld-tle-chip';
   const ROW_CLASS = 'ld-tle-row';
@@ -112,7 +112,8 @@
     const effectIds = libraryEffectIds(raw.effectIds);
     const color = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw.color || '') ? raw.color : '';
     const priority = Number.isFinite(Number(raw.priority)) ? Number(raw.priority) : 10000;
-    return { id, label, effectIds, color, priority, hint, note: String(raw.note || '').trim() };
+    const updatedAt = Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0;
+    return { id, label, effectIds, color, priority, hint, note: String(raw.note || '').trim(), updatedAt };
   }
 
   function loadCats() {
@@ -149,6 +150,7 @@
       hint: String(raw.hint || '').trim(),
       builtin: !!raw.builtin,
       enabled: raw.enabled !== false,
+      updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0,
     };
   }
 
@@ -211,6 +213,7 @@
         priority: Number.isFinite(Number(r.priority)) ? Number(r.priority) : 5000,
         ignoreCase: r.ignoreCase !== false,
         enabled: r.enabled !== false,
+        updatedAt: Number.isFinite(Number(r.updatedAt)) ? Number(r.updatedAt) : 0,
       })) : [];
     } catch (e) {
       return [];
@@ -423,6 +426,7 @@
       hint: src.hint,
       note: src.note || '',
       effectIds: [...(src.effectIds || [])],
+      updatedAt: Date.now(),
     });
     if (!cat) return;
     cats.splice(index + 1, 0, cat);
@@ -444,6 +448,7 @@
       priority: src.priority,
       ignoreCase: src.ignoreCase !== false,
       enabled: src.enabled,
+      updatedAt: Date.now(),
     });
     saveKeywordRules();
     renderKeywords();
@@ -956,7 +961,7 @@
 
   function exportMarks() {
     return JSON.stringify({
-      version: 9,
+      version: 10,
       exportedAt: new Date().toISOString(),
       effects,
       cats,
@@ -965,21 +970,128 @@
     }, null, 2);
   }
 
+  function itemTime(item) {
+    if (!item || typeof item !== 'object') return 0;
+    const raw = item.updatedAt != null ? item.updatedAt : item.at;
+    const time = Number(raw);
+    return Number.isFinite(time) && time > 0 ? time : 0;
+  }
+
+  function safeTime(value, fallback = 0) {
+    const time = Number(value);
+    if (Number.isFinite(time) && time > 0) return time;
+    if (typeof value === 'string') {
+      const parsed = Date.parse(value);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return fallback;
+  }
+
+  function validEffectIds(ids) {
+    return libraryEffectIds(ids).filter((id) => !!getEffect(id));
+  }
+
+  function catEffectIds(ids, fallbackIds) {
+    const primary = validEffectIds(ids);
+    if (primary.length) return primary;
+    const fallback = validEffectIds(fallbackIds);
+    if (fallback.length) return fallback;
+    return getEffect('left-highlight') ? ['left-highlight'] : [];
+  }
+
+  function normalizeRule(raw, fallbackTime) {
+    if (!raw || typeof raw !== 'object') return null;
+    const keyword = String(raw.keyword || '').trim();
+    if (!keyword) return null;
+    const effectIds = validEffectIds(raw.effectIds);
+    if (!effectIds.length) return null;
+    return {
+      id: String(raw.id || '').trim(),
+      keyword,
+      effectIds,
+      color: /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw.color || '') ? raw.color : '#0969da',
+      priority: Number.isFinite(Number(raw.priority)) ? Number(raw.priority) : 5000,
+      ignoreCase: raw.ignoreCase !== false,
+      enabled: raw.enabled !== false,
+      updatedAt: safeTime(raw.updatedAt, fallbackTime || 0),
+    };
+  }
+
+  function uniqueRuleId(preferred, exists) {
+    const taken = exists || ((id) => keywordRules.some((rule) => rule.id === id));
+    let base = String(preferred || '').trim();
+    if (!base) base = `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (!taken(base)) return base;
+    let n = 2;
+    while (taken(`${base}-${n}`)) n++;
+    return `${base}-${n}`;
+  }
+
+  function mergeKeywordRule(current, incoming, mode) {
+    if (!current || !incoming) return false;
+    if (mode === 'skip') return false;
+    const replace = mode === 'replace';
+    const currentTime = itemTime(current);
+    const incomingTime = itemTime(incoming);
+    if (!replace && incomingTime <= currentTime) return false;
+    const incomingEffects = validEffectIds(incoming.effectIds);
+    const currentEffects = validEffectIds(current.effectIds);
+    const next = {
+      id: current.id,
+      keyword: String(incoming.keyword || current.keyword || '').trim(),
+      effectIds: incomingEffects.length ? incomingEffects : currentEffects,
+      color: /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(incoming.color || '') ? incoming.color : current.color,
+      priority: Number.isFinite(Number(incoming.priority)) ? Number(incoming.priority) : current.priority,
+      ignoreCase: typeof incoming.ignoreCase === 'boolean' ? incoming.ignoreCase : current.ignoreCase !== false,
+      enabled: typeof incoming.enabled === 'boolean' ? incoming.enabled : current.enabled !== false,
+      updatedAt: replace ? (incomingTime || Date.now()) : Math.max(currentTime, incomingTime),
+    };
+    if (!next.keyword || !next.effectIds.length) return false;
+    Object.assign(current, next);
+    return true;
+  }
+
+  function sanitizeRuleList(rules) {
+    const normalized = [];
+    const byKeyword = new Map();
+    const usedIds = new Set();
+    (Array.isArray(rules) ? rules : []).forEach((raw) => {
+      const rule = normalizeRule(raw, 0);
+      if (!rule) return;
+      const key = rule.keyword.toLowerCase();
+      const existing = byKeyword.get(key);
+      if (existing) {
+        mergeKeywordRule(existing, rule, 'merge');
+        return;
+      }
+      rule.id = uniqueRuleId(rule.id, (id) => usedIds.has(id));
+      usedIds.add(rule.id);
+      byKeyword.set(key, rule);
+      normalized.push(rule);
+    });
+    return normalized;
+  }
+
   function parseImport(text) {
     const data = JSON.parse(text);
     if (!data || typeof data !== 'object') throw new Error('Invalid export');
-    const importedEffects = Array.isArray(data.effects) ? data.effects.map(normalizeEffect).filter(Boolean) : [];
-    const importedCats = Array.isArray(data.cats) ? data.cats.map(normalizeCat).filter(Boolean) : [];
-    const importedEffectIds = new Set([...effects, ...importedEffects].map((effect) => effect.id));
-    const importedRules = Array.isArray(data.keywordRules) ? data.keywordRules.filter((r) => r && r.keyword && Array.isArray(r.effectIds)).map((r) => ({
-       id: String(r.id || `rule-${Date.now()}-${Math.random()}`),
-       keyword: String(r.keyword).trim(),
-       effectIds: libraryEffectIds(r.effectIds).filter((id) => importedEffectIds.has(id)),
-       color: /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(r.color || '') ? r.color : '#0969da',
-       priority: Number.isFinite(Number(r.priority)) ? Number(r.priority) : 5000,
-       ignoreCase: r.ignoreCase !== false,
-       enabled: r.enabled !== false,
-     })) : [];
+    const exportedAt = safeTime(data.exportedAt, 0);
+    const importedEffects = Array.isArray(data.effects) ? data.effects.map((raw) => {
+      const effect = normalizeEffect(raw);
+      if (effect) effect.updatedAt = safeTime(effect.updatedAt, exportedAt);
+      return effect;
+    }).filter(Boolean) : [];
+    const importedCats = Array.isArray(data.cats) ? data.cats.map((raw) => {
+      const cat = normalizeCat(raw);
+      if (cat) {
+        cat.updatedAt = safeTime(cat.updatedAt, exportedAt);
+        cat.effectIds = catEffectIds(cat.effectIds, []);
+      }
+      return cat;
+    }).filter(Boolean) : [];
+    const importedRules = Array.isArray(data.keywordRules) ? data.keywordRules
+      .map((raw) => normalizeRule(raw, exportedAt))
+      .filter(Boolean) : [];
     let source = data;
     if (!Array.isArray(data) && data.marks && typeof data.marks === 'object' && !Array.isArray(data.marks)) source = data.marks;
     if (!source || typeof source !== 'object') throw new Error('Invalid export');
@@ -1003,8 +1115,8 @@
       parsed.push({
         username,
         groups,
-        note: record.note || '',
-        at: record.at || Date.now(),
+        note: String(record.note || ''),
+        at: safeTime(record.at, exportedAt) || Date.now(),
       });
     }
     return { parsed, importedEffects, importedCats, importedRules };
@@ -1014,61 +1126,154 @@
     let added = 0;
     let updated = 0;
     let skipped = 0;
-    importedEffects.forEach((effect) => {
-      const current = getEffect(effect.id);
-      if (current) {
-        // Keep canonical names for built-in effects even when importing an old
-        // backup, so a rename is never reverted by imported labels.
-        const patch = current.builtin
-          ? { ...effect, label: current.label, hint: current.hint, kind: current.kind, mode: current.mode, builtin: true }
-          : effect;
-        Object.assign(current, patch);
-      } else {
-        effects.push(effect);
+    const modeSkip = mode === 'skip';
+    const modeReplace = mode === 'replace';
+    const canonicalEffects = new Map(DEFAULT_EFFECTS.map((effect) => [effect.id, effect]));
+
+    importedEffects.forEach((raw) => {
+      const incoming = normalizeEffect(raw);
+      if (!incoming) return;
+      incoming.updatedAt = safeTime(incoming.updatedAt, 0);
+      const canonical = canonicalEffects.get(incoming.id);
+      if (canonical) {
+        incoming.label = canonical.label;
+        incoming.hint = canonical.hint;
+        incoming.kind = canonical.kind;
+        incoming.mode = canonical.mode;
+        incoming.builtin = true;
       }
-    });
-    importedCats.forEach((cat) => {
-      const current = getCat(cat.id);
+      const current = getEffect(incoming.id);
       if (!current) {
-        cats.push(cat);
+        effects.push(incoming);
+        added++;
         return;
       }
-      if (mode === 'skip') return;
-      if (mode === 'replace') {
-        Object.assign(current, cat);
+      if (modeSkip) { skipped++; return; }
+      if (!modeReplace && itemTime(incoming) <= itemTime(current)) { skipped++; return; }
+      const next = { ...current, ...incoming };
+      const builtin = canonical || (current.builtin ? current : null);
+      if (builtin) {
+        next.label = builtin.label;
+        next.hint = builtin.hint;
+        next.kind = builtin.kind;
+        next.mode = builtin.mode;
+        next.builtin = true;
+        if (next.opacity == null && builtin.opacity != null) next.opacity = builtin.opacity;
+      }
+      next.updatedAt = modeReplace ? (itemTime(incoming) || Date.now()) : Math.max(itemTime(current), itemTime(incoming));
+      const normalized = normalizeEffect(next);
+      if (!normalized) { skipped++; return; }
+      normalized.updatedAt = next.updatedAt;
+      Object.assign(current, normalized);
+      updated++;
+    });
+
+    importedCats.forEach((raw) => {
+      const incoming = normalizeCat(raw);
+      if (!incoming) return;
+      incoming.updatedAt = safeTime(incoming.updatedAt, 0);
+      incoming.effectIds = catEffectIds(incoming.effectIds, []);
+      const current = getCat(incoming.id);
+      if (!current) {
+        cats.push(incoming);
+        added++;
         return;
       }
-      // Merge: apply the imported definition so renamed labels (and color,
-      // priority, effects) propagate to the existing group. Keep the local
-      // note/hint when the backup predates those fields and leaves them empty.
-      const prevNote = current.note;
-      const prevHint = current.hint;
-      Object.assign(current, cat);
-      if (!cat.note) current.note = prevNote || '';
-      if (!cat.hint) current.hint = prevHint || '';
+      if (modeSkip) { skipped++; return; }
+      if (!modeReplace && itemTime(incoming) <= itemTime(current)) {
+        current.effectIds = catEffectIds(current.effectIds, []);
+        skipped++;
+        return;
+      }
+      const next = {
+        id: current.id,
+        label: incoming.label || current.label,
+        color: incoming.color || current.color || '',
+        priority: Number.isFinite(Number(incoming.priority)) ? Number(incoming.priority) : current.priority,
+        hint: incoming.hint,
+        note: incoming.note,
+        effectIds: catEffectIds(incoming.effectIds, modeReplace ? [] : current.effectIds),
+        updatedAt: modeReplace ? (itemTime(incoming) || Date.now()) : Math.max(itemTime(current), itemTime(incoming)),
+      };
+      const normalized = normalizeCat(next);
+      if (!normalized) { skipped++; return; }
+      normalized.effectIds = next.effectIds;
+      normalized.updatedAt = next.updatedAt;
+      Object.assign(current, normalized);
+      updated++;
     });
-    importedRules.forEach((rule) => {
-      if (!keywordRules.some((r) => r.keyword.toLowerCase() === rule.keyword.toLowerCase())) keywordRules.push(rule);
+
+    keywordRules = sanitizeRuleList(keywordRules);
+    importedRules.forEach((raw) => {
+      const incoming = normalizeRule(raw, 0);
+      if (!incoming) return;
+      const current = keywordRules.find((rule) => rule.keyword.toLowerCase() === incoming.keyword.toLowerCase());
+      if (current) {
+        if (mergeKeywordRule(current, incoming, mode)) updated++;
+        else skipped++;
+        return;
+      }
+      incoming.id = uniqueRuleId(incoming.id);
+      keywordRules.push(incoming);
+      added++;
     });
+    keywordRules = sanitizeRuleList(keywordRules);
+
     for (const item of parsed) {
+      const groups = normalizeMarkGroups(item.groups);
+      if (!groups.length) continue;
       const prev = marks[item.username];
+      const itemAt = safeTime(item.at, 0);
       if (!prev) {
-        marks[item.username] = { groups: item.groups, note: item.note, at: item.at };
+        marks[item.username] = { groups, note: String(item.note || ''), at: itemAt || Date.now() };
         added++;
         continue;
       }
-      if (mode === 'skip') { skipped++; continue; }
-      if (mode === 'replace') {
-        marks[item.username] = { groups: item.groups, note: item.note, at: item.at };
-        updated++;
+      if (modeSkip) { skipped++; continue; }
+      const prevAt = safeTime(prev.at, 0);
+      if (modeReplace) {
+        const nextGroups = groups;
+        const nextNote = String(item.note || '');
+        const nextAt = itemAt || Date.now();
+        if (JSON.stringify(prev.groups || []) === JSON.stringify(nextGroups) && prev.note === nextNote) {
+          skipped++;
+        } else {
+          marks[item.username] = { groups: nextGroups, note: nextNote, at: nextAt };
+          updated++;
+        }
         continue;
       }
-      const note = item.note && item.note !== prev.note
-        ? (prev.note ? `${prev.note} | ${item.note}` : item.note)
-        : prev.note;
-      marks[item.username] = { groups: normalizeMarkGroups([...(prev.groups || []), ...(item.groups || [])]), note, at: Math.max(prev.at || 0, item.at || 0) };
-      updated++;
+      // Merge mode: combine non-conflicting group bindings, while conflicting
+      // fields follow the newer record. For the exact same group, the newer
+      // binding reason wins.
+      const incomingNewer = itemAt > prevAt;
+      const newerGroups = incomingNewer ? groups : normalizeMarkGroups(prev.groups || []);
+      const olderGroups = incomingNewer ? normalizeMarkGroups(prev.groups || []) : groups;
+      const mergedGroups = normalizeMarkGroups([...newerGroups, ...olderGroups]);
+      if (!mergedGroups.length) { skipped++; continue; }
+      const mergedNote = incomingNewer ? String(item.note || '') : String(prev.note || '');
+      const mergedAt = Math.max(prevAt, itemAt);
+      const before = JSON.stringify({ groups: prev.groups || [], note: prev.note || '' });
+      const after = JSON.stringify({ groups: mergedGroups, note: mergedNote });
+      marks[item.username] = { groups: mergedGroups, note: mergedNote, at: mergedAt };
+      if (before === after) skipped++;
+      else updated++;
     }
+
+    // Drop references to effects/groups that do not exist so the merged data
+    // remains valid even if an old/corrupt backup was imported.
+    cats.forEach((cat) => { cat.effectIds = catEffectIds(cat.effectIds, []); });
+    Object.keys(marks).forEach((user) => {
+      const info = marks[user];
+      const groups = normalizeMarkGroups(info && info.groups);
+      if (!groups.length) { delete marks[user]; return; }
+      marks[user] = {
+        groups,
+        note: String((info && info.note) || ''),
+        at: safeTime(info && info.at, 0) || Date.now(),
+      };
+    });
+
     saveCats();
     saveEffects();
     fillCatSelects();
@@ -1116,10 +1321,9 @@
       dropped++;
       const newer = (info.at || 0) >= (prev.at || 0) ? info : prev;
       const older = newer === info ? prev : info;
-      if (older.note && older.note !== newer.note) {
-        newer.note = newer.note ? `${newer.note} | ${older.note}` : older.note;
-      }
       newer.groups = normalizeMarkGroups([...(newer.groups || []), ...(older.groups || [])]);
+      newer.note = String(newer.note || '');
+      newer.at = Math.max(safeTime(newer.at, 0), safeTime(older.at, 0));
       seen.set(key, newer);
     }
     marks = Object.fromEntries([...seen.entries()]);
@@ -1377,7 +1581,7 @@
         showPanelMsg('关键词已存在');
         return;
       }
-       keywordRules.push({ id: `rule-${Date.now()}`, keyword, effectIds, color, priority: Number.isFinite(priority) ? priority : 5000, ignoreCase, enabled: true });
+       keywordRules.push({ id: `rule-${Date.now()}`, keyword, effectIds, color, priority: Number.isFinite(priority) ? priority : 5000, ignoreCase, enabled: true, updatedAt: Date.now() });
       saveKeywordRules();
       input.value = '';
       renderKeywords();
@@ -1417,7 +1621,10 @@
       priority.addEventListener('change', () => {
         const value = Number(priority.value);
         const saved = getEffect(effect.id);
-        if (saved && Number.isFinite(value)) saved.priority = value;
+        if (saved && Number.isFinite(value)) {
+          saved.priority = value;
+          saved.updatedAt = Date.now();
+        }
         saveEffects();
         applyMarks();
       });
@@ -1442,6 +1649,7 @@
     if (patch.color && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(patch.color)) group.color = patch.color;
     if (patch.priority != null && Number.isFinite(Number(patch.priority))) group.priority = Number(patch.priority);
     if (patch.note != null) group.note = String(patch.note).trim();
+    group.updatedAt = Date.now();
     saveCats();
     fillCatSelects();
     renderCats();
@@ -1459,7 +1667,7 @@
       id = id + '-' + n;
     }
     const ids = libraryEffectIds(effectIds).filter((effectId) => getEffect(effectId));
-    const cat = normalizeCat({ id, label: name, color, priority, effectIds: ids.length ? ids : ['left-highlight'] });
+    const cat = normalizeCat({ id, label: name, color, priority, effectIds: ids.length ? ids : ['left-highlight'], updatedAt: Date.now() });
     if (!cat) return null;
     cats.push(cat);
     saveCats();
@@ -1546,6 +1754,7 @@
     const effect = getEffect(id);
     if (!effect) return;
     effect.enabled = enabled;
+    effect.updatedAt = Date.now();
     saveEffects();
     updateMarkStyles();
     applyMarks();
@@ -1606,26 +1815,27 @@
           renderKeywords();
         } else if (!keywordRules.some((r) => r.id !== rule.id && r.keyword.toLowerCase() === value.toLowerCase())) {
           rule.keyword = value;
+          rule.updatedAt = Date.now();
           saveKeywordRules();
           applyMarks();
         } else {
           word.value = rule.keyword;
         }
       });
-       select.addEventListener('change', () => { rule.effectIds = [...select.querySelectorAll('input:checked')].map((option) => option.value); saveKeywordRules(); applyMarks(); });
+       select.addEventListener('change', () => { rule.effectIds = [...select.querySelectorAll('input:checked')].map((option) => option.value); rule.updatedAt = Date.now(); saveKeywordRules(); applyMarks(); });
        const color = document.createElement('input');
        color.type = 'color';
        color.className = 'ld-tle-panel__keyword-color-input';
        color.value = rule.color || '#0969da';
        color.title = '颜色标记颜色';
-       color.addEventListener('change', () => { rule.color = color.value; saveKeywordRules(); applyMarks(); });
+       color.addEventListener('change', () => { rule.color = color.value; rule.updatedAt = Date.now(); saveKeywordRules(); applyMarks(); });
        const priority = document.createElement('input');
        priority.type = 'number';
        priority.className = 'ld-tle-panel__keyword-priority-input';
        priority.value = rule.priority ?? 5000;
        priority.title = '关键词优先级';
-       priority.addEventListener('change', () => { rule.priority = Number(priority.value) || 0; saveKeywordRules(); applyMarks(); });
-      enabled.addEventListener('change', () => { rule.enabled = enabled.checked; saveKeywordRules(); applyMarks(); });
+       priority.addEventListener('change', () => { rule.priority = Number(priority.value) || 0; rule.updatedAt = Date.now(); saveKeywordRules(); applyMarks(); });
+      enabled.addEventListener('change', () => { rule.enabled = enabled.checked; rule.updatedAt = Date.now(); saveKeywordRules(); applyMarks(); });
        const ignoreCase = document.createElement('label');
        ignoreCase.className = 'ld-tle-panel__keyword-ignorecase';
        ignoreCase.title = '忽略大小写：关闭后需大小写完全一致';
@@ -1633,7 +1843,7 @@
        ignoreCaseInput.type = 'checkbox';
        ignoreCaseInput.className = 'ld-tle-panel__keyword-ignorecase-input';
        ignoreCaseInput.checked = rule.ignoreCase !== false;
-       ignoreCaseInput.addEventListener('change', () => { rule.ignoreCase = ignoreCaseInput.checked; saveKeywordRules(); applyMarks(); });
+       ignoreCaseInput.addEventListener('change', () => { rule.ignoreCase = ignoreCaseInput.checked; rule.updatedAt = Date.now(); saveKeywordRules(); applyMarks(); });
        ignoreCase.append(ignoreCaseInput, document.createTextNode('Aa'));
        up.addEventListener('click', () => moveKeywordRule(rule.id, -1));
        down.addEventListener('click', () => moveKeywordRule(rule.id, 1));
