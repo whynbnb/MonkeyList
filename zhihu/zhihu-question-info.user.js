@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zhihu Question Info
 // @namespace    https://www.zhihu.com/
-// @version      0.3.1
+// @version      0.3.2
 // @description  Show a Zhihu question's creation time, last edit time, and first answer time on question pages and feed cards. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
 // @match        https://www.zhihu.com/*
 // @grant        none
@@ -210,7 +210,7 @@
       .${BAR_CLASS}--feed {
         display: inline-flex;
         align-items: center;
-        margin: 0 6px 0 0;
+        margin: 0 0 0 7px;
         padding: 0;
         border: 0;
         border-radius: 0;
@@ -223,66 +223,45 @@
       .${BAR_CLASS}--feed .${BAR_CLASS}__row {
         display: inline-flex;
         align-items: center;
-        gap: 2px 6px;
+        gap: 0 4px;
       }
-      .${BAR_CLASS}--feed .${BAR_CLASS}__label {
-        font-size: 11px;
+      .${BAR_CLASS}--feed .${BAR_CLASS}__value {
+        color: var(--MapText06A, #9196a1);
       }
-      .${BAR_CLASS}__type {
-        display: inline-flex;
-        align-items: center;
-        height: 18px;
-        padding: 0 6px;
-        border: 1px solid var(--MapUIFrame08A, #c4c7ce);
-        border-radius: 999px;
-        background: var(--MapUIFrame10A, #f8f8fa);
-        color: var(--MapText04A, #535861);
-        font-size: 11px;
-        font-weight: 500;
-        line-height: 16px;
+      .${BAR_CLASS}--feed .${BAR_CLASS}__value--old {
+        color: #b45309;
       }
-      .${BAR_CLASS}__type--question {
-        border-color: rgba(23, 114, 246, 0.28);
-        background: rgba(23, 114, 246, 0.08);
-        color: #155fcf;
+      html[data-theme="dark"] .${BAR_CLASS}--feed .${BAR_CLASS}__value--old {
+        color: #f5b544;
       }
-      .${BAR_CLASS}__type--article {
-        border-color: rgba(109, 75, 209, 0.28);
-        background: rgba(109, 75, 209, 0.08);
-        color: #6d4bd1;
+      .${BAR_CLASS}__dot {
+        display: inline-block;
+        flex: none;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--MapText06A, #9196a1);
       }
-      .${BAR_CLASS}__type--other {
-        border-color: var(--MapUIFrame08A, #c4c7ce);
-        background: var(--MapUIFrame10A, #f8f8fa);
-        color: var(--MapText04A, #535861);
+      .${BAR_CLASS}__dot--question {
+        background: #1772f6;
       }
-      html[data-theme="dark"] .${BAR_CLASS}__type--question {
-        border-color: rgba(115, 169, 255, 0.34);
-        background: rgba(115, 169, 255, 0.12);
-        color: #73a9ff;
+      .${BAR_CLASS}__dot--article {
+        background: #6d4bd1;
       }
-      html[data-theme="dark"] .${BAR_CLASS}__type--article {
-        border-color: rgba(183, 156, 255, 0.34);
-        background: rgba(183, 156, 255, 0.12);
-        color: #b79cff;
+      .${BAR_CLASS}__dot--other {
+        background: var(--MapText06A, #9196a1);
       }
-      html[data-theme="dark"] .${BAR_CLASS}__type--other {
-        border-color: #3a3f48;
-        background: #282b30;
-        color: #c2c6cf;
+      html[data-theme="dark"] .${BAR_CLASS}__dot--question {
+        background: #73a9ff;
+      }
+      html[data-theme="dark"] .${BAR_CLASS}__dot--article {
+        background: #b79cff;
+      }
+      html[data-theme="dark"] .${BAR_CLASS}__dot--other {
+        background: #9196a1;
       }
       .${BAR_CLASS}__value--old {
         color: #b45309;
-      }
-      .${BAR_CLASS}__value--old::before {
-        content: '';
-        display: inline-block;
-        width: 6px;
-        height: 6px;
-        margin-right: 4px;
-        border-radius: 50%;
-        background: currentColor;
-        vertical-align: 1px;
       }
       html[data-theme="dark"] .${BAR_CLASS}__value--old {
         color: #f5b544;
@@ -1290,11 +1269,9 @@
       ? 'question'
       : data.kind === 'article' ? 'article' : 'other';
     const typeLabel = data.typeLabel || (data.kind === 'question' ? '问题' : data.kind === 'article' ? '专栏' : '其他');
-    row.appendChild(create(
-      'span',
-      `${BAR_CLASS}__item ${BAR_CLASS}__type ${BAR_CLASS}__type--${kindClass}`,
-      typeLabel
-    ));
+    const dot = create('span', `${BAR_CLASS}__dot ${BAR_CLASS}__dot--${kindClass}`);
+    dot.title = typeLabel;
+    row.appendChild(dot);
 
     const created = data.meta.created || 0;
     if (created > 0) {
@@ -1443,9 +1420,9 @@
     renderFeedBar(bar, getFeedState(info));
     const titleLink = title ? title.querySelector('a') : null;
     if (titleLink && titleLink.parentElement) {
-      titleLink.insertAdjacentElement('beforebegin', bar);
+      titleLink.insertAdjacentElement('afterend', bar);
     } else if (title && title.parentElement) {
-      title.insertAdjacentElement('beforebegin', bar);
+      title.insertAdjacentElement('afterend', bar);
     } else {
       content.prepend(bar);
     }
