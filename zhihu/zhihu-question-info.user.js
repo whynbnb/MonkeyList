@@ -1,0 +1,886 @@
+// ==UserScript==
+// @name         Zhihu Question Info
+// @namespace    https://www.zhihu.com/
+// @version      0.1.0
+// @description  Show a Zhihu question's creation time, last edit time, and first answer time. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
+// @match        https://www.zhihu.com/question/*
+// @grant        none
+// @run-at       document-idle
+// @noframes
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  if (window.top !== window.self) return;
+  if (window.__zhihuQuestionInfoLoaded) return;
+
+  const STYLE_ID = 'zhihu-question-info-style';
+  const BAR_CLASS = 'zhq-info';
+  const BAR_SELECTOR = `.${BAR_CLASS}`;
+  const LOG_CACHE_PREFIX = 'zhq-info:log:v1:';
+  const FIRST_CACHE_PREFIX = 'zhq-info:first:v1:';
+  const LOG_CACHE_TTL = 24 * 60 * 60 * 1000;
+  const FIRST_CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
+  const LOG_DISPLAY_LIMIT = 12;
+  const LOG_STORE_LIMIT = 100;
+  const FIRST_ANSWER_INCLUDE = encodeURIComponent('data[*].created_time,updated_time,author.name,author.url_token');
+
+  const state = {
+    qid: null,
+    info: null,
+    bar: null,
+    log: null,
+    logOpen: false,
+    logLoading: false,
+    logError: '',
+    first: null,
+    firstLoading: false,
+    firstError: '',
+    noAnswer: false,
+  };
+
+  function installStyle() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      .${BAR_CLASS} {
+        margin: 10px 0 4px;
+        padding: 9px 12px;
+        border: 1px solid var(--MapUIFrame09A, #ebeced);
+        border-radius: 8px;
+        background: var(--MapUIFrame10A, #f8f8fa);
+        color: var(--MapText04A, #535861);
+        font-size: 13px;
+        line-height: 20px;
+        box-sizing: border-box;
+      }
+      .${BAR_CLASS} * {
+        box-sizing: border-box;
+      }
+      .${BAR_CLASS}__row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 18px;
+      }
+      .${BAR_CLASS}__item {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+      .${BAR_CLASS}__label {
+        flex: none;
+        color: var(--MapText06A, #9196a1);
+        font-size: 12px;
+      }
+      .${BAR_CLASS}__value {
+        color: var(--MapText02A, #191b1f);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .${BAR_CLASS}__value--muted {
+        color: var(--MapText06A, #9196a1);
+      }
+      .${BAR_CLASS}__link {
+        color: var(--MapText02A, #191b1f);
+        text-decoration: none;
+      }
+      .${BAR_CLASS}__link:hover {
+        color: var(--MapInfo, #1772f6);
+        text-decoration: underline;
+      }
+      .${BAR_CLASS}__author {
+        max-width: 10em;
+        overflow: hidden;
+        color: var(--MapText06A, #9196a1);
+        font-size: 12px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .${BAR_CLASS}__spacer {
+        flex: 1 1 auto;
+      }
+      .${BAR_CLASS}__btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        min-height: 24px;
+        padding: 1px 9px;
+        border: 1px solid var(--MapUIFrame08A, #c4c7ce);
+        border-radius: 999px;
+        background: var(--MapUIFrame99A, #fff);
+        color: var(--MapText03A, #373a40);
+        font: inherit;
+        font-size: 12px;
+        line-height: 18px;
+        cursor: pointer;
+      }
+      .${BAR_CLASS}__btn:hover:not(:disabled) {
+        border-color: var(--MapInfo, #1772f6);
+        color: var(--MapInfo, #1772f6);
+      }
+      .${BAR_CLASS}__btn:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      .${BAR_CLASS}__error {
+        color: #d95350;
+        font-size: 12px;
+      }
+      .${BAR_CLASS}__details {
+        display: none;
+        margin-top: 9px;
+        padding-top: 9px;
+        border-top: 1px dashed var(--MapUIFrame08A, #c4c7ce);
+      }
+      .${BAR_CLASS}--open .${BAR_CLASS}__details {
+        display: block;
+      }
+      .${BAR_CLASS}__log {
+        display: grid;
+        gap: 7px;
+        max-height: 320px;
+        margin: 0;
+        padding: 0;
+        overflow: auto;
+        list-style: none;
+      }
+      .${BAR_CLASS}__log-item {
+        display: grid;
+        grid-template-columns: 148px minmax(0, 1fr);
+        gap: 8px;
+        align-items: start;
+      }
+      .${BAR_CLASS}__log-time {
+        color: var(--MapText06A, #9196a1);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .${BAR_CLASS}__log-body {
+        min-width: 0;
+      }
+      .${BAR_CLASS}__log-head {
+        color: var(--MapText03A, #373a40);
+      }
+      .${BAR_CLASS}__log-actor {
+        font-weight: 600;
+      }
+      .${BAR_CLASS}__log-action {
+        margin-left: 6px;
+      }
+      .${BAR_CLASS}__log-detail {
+        margin-top: 1px;
+        color: var(--MapText06A, #9196a1);
+        font-size: 12px;
+        line-height: 18px;
+        overflow-wrap: anywhere;
+      }
+      .${BAR_CLASS}__log-empty {
+        color: var(--MapText06A, #9196a1);
+      }
+      .${BAR_CLASS}__footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 4px 12px;
+        margin-top: 9px;
+        color: var(--MapText06A, #9196a1);
+        font-size: 12px;
+      }
+      .${BAR_CLASS}__footer a {
+        color: var(--MapInfo, #1772f6);
+        text-decoration: none;
+      }
+      .${BAR_CLASS}__footer a:hover {
+        text-decoration: underline;
+      }
+      @media (max-width: 640px) {
+        .${BAR_CLASS}__log-item {
+          grid-template-columns: 1fr;
+          gap: 1px;
+        }
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function create(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function getQuestionId() {
+    const match = location.pathname.match(/^\/question\/(\d+)(?:\/|$)/);
+    if (!match) return null;
+    if (/^\/question\/\d+\/log\/?$/.test(location.pathname)) return null;
+    return match[1];
+  }
+
+  function pad2(value) {
+    return value < 10 ? `0${value}` : String(value);
+  }
+
+  function formatTime(seconds) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    const date = new Date(value * 1000);
+    if (Number.isNaN(date.getTime())) return '';
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  }
+
+  function relativeTime(seconds) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    const diff = Math.floor(Date.now() / 1000) - value;
+    if (diff < 0) return '未来';
+    if (diff < 60) return '刚刚';
+    const units = [
+      ['年', 365 * 24 * 60 * 60],
+      ['个月', 30 * 24 * 60 * 60],
+      ['天', 24 * 60 * 60],
+      ['小时', 60 * 60],
+      ['分钟', 60],
+    ];
+    for (const [label, unit] of units) {
+      if (diff >= unit) return `${Math.floor(diff / unit)}${label}前`;
+    }
+    return '刚刚';
+  }
+
+  function withRelative(seconds) {
+    const full = formatTime(seconds);
+    const relative = relativeTime(seconds);
+    return full && relative ? `${full}（${relative}）` : full;
+  }
+
+  function truncate(text, max) {
+    const value = String(text || '').trim();
+    if (value.length <= max) return value;
+    return `${value.slice(0, max)}…`;
+  }
+
+  function readCache(key, ttl) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Number.isFinite(parsed.fetchedAt)) return null;
+      if (Date.now() - parsed.fetchedAt > ttl) return null;
+      return parsed;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function writeCache(key, data) {
+    try {
+      localStorage.setItem(key, JSON.stringify({ ...data, fetchedAt: Date.now() }));
+    } catch (e) {
+      /* storage may be unavailable or full */
+    }
+  }
+
+  function readInitialData() {
+    const script = document.getElementById('js-initialData');
+    if (!script) return null;
+    try {
+      return JSON.parse(script.textContent || '');
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function normalizeAnswer(answer) {
+    if (!answer || typeof answer !== 'object') return null;
+    const id = String(answer.id || '').trim();
+    const createdTime = Number(answer.createdTime != null ? answer.createdTime : answer.created_time);
+    const updatedTime = Number(answer.updatedTime != null ? answer.updatedTime : answer.updated_time);
+    if (!id || !Number.isFinite(createdTime) || createdTime <= 0) return null;
+    const author = answer.author && typeof answer.author === 'object' ? answer.author : {};
+    return {
+      id,
+      createdTime,
+      updatedTime: Number.isFinite(updatedTime) && updatedTime > 0 ? updatedTime : createdTime,
+      authorName: String(answer.authorName || author.name || '').trim(),
+      authorToken: String(answer.authorToken || author.urlToken || author.url_token || '').trim(),
+    };
+  }
+
+  function readQuestionInfo(qid) {
+    const data = readInitialData();
+    const initialState = data && data.initialState;
+    const question = initialState && initialState.entities && initialState.entities.questions
+      ? initialState.entities.questions[qid]
+      : null;
+    if (!question) return null;
+
+    const created = Number(question.created) || 0;
+    const updated = Number(question.updatedTime) || 0;
+    const answerCount = Math.max(0, Number(question.answerCount) || 0);
+    const entitiesAnswers = initialState.entities.answers || {};
+    const questionAnswers = initialState.question && initialState.question.answers
+      ? initialState.question.answers[qid]
+      : null;
+    const listedIds = new Set(
+      (questionAnswers && Array.isArray(questionAnswers.ids) ? questionAnswers.ids : [])
+        .map((item) => item && item.target != null ? String(item.target) : '')
+        .filter(Boolean)
+    );
+
+    const loaded = [];
+    const seen = new Set();
+    for (const answer of Object.values(entitiesAnswers)) {
+      const normalized = normalizeAnswer(answer);
+      if (!normalized || seen.has(normalized.id)) continue;
+      const questionRef = answer.question;
+      const answerQid = questionRef && typeof questionRef === 'object'
+        ? String(questionRef.id || '')
+        : questionRef != null ? String(questionRef) : '';
+      if (answerQid !== qid && !listedIds.has(normalized.id)) continue;
+      seen.add(normalized.id);
+      loaded.push(normalized);
+    }
+
+    let earliest = null;
+    if (answerCount > 0 && loaded.length >= answerCount) {
+      for (const answer of loaded) {
+        if (!earliest || answer.createdTime < earliest.createdTime) earliest = answer;
+      }
+    }
+
+    return {
+      created,
+      updated,
+      answerCount,
+      loadedCount: loaded.length,
+      earliest,
+    };
+  }
+
+  function resetForQuestion(qid) {
+    if (state.bar) state.bar.remove();
+    state.qid = qid;
+    state.info = readQuestionInfo(qid);
+    state.bar = null;
+    state.log = null;
+    state.logOpen = false;
+    state.logLoading = false;
+    state.logError = '';
+    state.first = null;
+    state.firstLoading = false;
+    state.firstError = '';
+    state.noAnswer = false;
+
+    if (!state.info) return;
+
+    state.noAnswer = state.info.answerCount === 0;
+    state.first = state.info.earliest || null;
+    if (!state.first && !state.noAnswer) {
+      const cachedFirst = readCache(`${FIRST_CACHE_PREFIX}${qid}`, FIRST_CACHE_TTL);
+      if (cachedFirst && cachedFirst.answer) {
+        const answer = normalizeAnswer(cachedFirst.answer);
+        if (answer) state.first = answer;
+      }
+    }
+
+    const cachedLog = readCache(`${LOG_CACHE_PREFIX}${qid}`, LOG_CACHE_TTL);
+    if (cachedLog && Array.isArray(cachedLog.items)) {
+      state.log = {
+        items: cachedLog.items,
+        total: Number(cachedLog.total) || cachedLog.items.length,
+        hasMore: !!cachedLog.hasMore,
+      };
+    }
+  }
+
+  function buildTimeItem(label, seconds, title) {
+    const item = create('span', `${BAR_CLASS}__item`);
+    item.appendChild(create('span', `${BAR_CLASS}__label`, label));
+    const time = create('time', `${BAR_CLASS}__value`, formatTime(seconds));
+    time.dateTime = new Date(seconds * 1000).toISOString();
+    time.title = title || withRelative(seconds);
+    item.appendChild(time);
+    return item;
+  }
+
+  function buildFirstItem() {
+    const item = create('span', `${BAR_CLASS}__item`);
+    item.appendChild(create('span', `${BAR_CLASS}__label`, '首次回答'));
+
+    if (state.noAnswer) {
+      item.appendChild(create('span', `${BAR_CLASS}__value ${BAR_CLASS}__value--muted`, '暂无回答'));
+      return item;
+    }
+
+    if (state.first) {
+      const link = create('a', `${BAR_CLASS}__value ${BAR_CLASS}__link`, formatTime(state.first.createdTime));
+      link.href = `/question/${state.qid}/answer/${state.first.id}`;
+      link.title = `首个回答${state.first.authorName ? `（${state.first.authorName}）` : ''}：${withRelative(state.first.createdTime)}${state.first.updatedTime > state.first.createdTime ? `，最后编辑于 ${formatTime(state.first.updatedTime)}` : ''}`;
+      item.appendChild(link);
+      if (state.first.authorName) {
+        const author = create('span', `${BAR_CLASS}__author`, `· ${state.first.authorName}`);
+        author.title = state.first.authorName;
+        item.appendChild(author);
+      }
+      return item;
+    }
+
+    if (state.firstLoading) {
+      item.appendChild(create('span', `${BAR_CLASS}__value ${BAR_CLASS}__value--muted`, '加载中…'));
+      return item;
+    }
+
+    if (state.firstError) {
+      item.appendChild(create('span', `${BAR_CLASS}__error`, state.firstError));
+    }
+    const button = create('button', `${BAR_CLASS}__btn`, state.firstError ? '重试' : '获取');
+    button.type = 'button';
+    button.dataset.zhqAction = 'first';
+    button.title = `共有 ${state.info.answerCount} 个回答，点击后按需请求并缓存最早回答`;
+    item.appendChild(button);
+    return item;
+  }
+
+  function maybeCombineLogDetail(item) {
+    const detail = String(item.detail || '').trim();
+    const reason = String(item.reason || '').trim();
+    if (detail && reason && !detail.includes(reason)) return `${detail}（${reason}）`;
+    return detail || reason;
+  }
+
+  function buildLogDetails() {
+    const details = create('div', `${BAR_CLASS}__details`);
+
+    if (state.logLoading) {
+      details.appendChild(create('div', `${BAR_CLASS}__log-empty`, '正在加载问题编辑记录…'));
+      return details;
+    }
+
+    if (state.logError) {
+      const line = create('div', `${BAR_CLASS}__footer`);
+      line.appendChild(create('span', `${BAR_CLASS}__error`, state.logError));
+      const retry = create('button', `${BAR_CLASS}__btn`, '重试');
+      retry.type = 'button';
+      retry.dataset.zhqAction = 'retry-log';
+      line.appendChild(retry);
+      details.appendChild(line);
+      return details;
+    }
+
+    if (!state.log || !Array.isArray(state.log.items) || !state.log.items.length) {
+      details.appendChild(create('div', `${BAR_CLASS}__log-empty`, '暂无编辑记录'));
+      return details;
+    }
+
+    const list = create('ol', `${BAR_CLASS}__log`);
+    const visible = state.log.items.slice(0, LOG_DISPLAY_LIMIT);
+    for (const item of visible) {
+      const row = create('li', `${BAR_CLASS}__log-item`);
+      const time = create('time', `${BAR_CLASS}__log-time`, item.time || '');
+      if (item.time) time.dateTime = item.time;
+      row.appendChild(time);
+
+      const body = create('div', `${BAR_CLASS}__log-body`);
+      const head = create('div', `${BAR_CLASS}__log-head`);
+      if (item.actor) head.appendChild(create('strong', `${BAR_CLASS}__log-actor`, item.actor));
+      head.appendChild(create('span', `${BAR_CLASS}__log-action`, item.action || '修改了问题'));
+      body.appendChild(head);
+
+      const fullDetail = maybeCombineLogDetail(item);
+      if (fullDetail && fullDetail !== item.action) {
+        const detail = create('div', `${BAR_CLASS}__log-detail`, truncate(fullDetail, 140));
+        if (fullDetail.length > 140) detail.title = fullDetail;
+        body.appendChild(detail);
+      }
+      row.appendChild(body);
+      list.appendChild(row);
+    }
+    details.appendChild(list);
+
+    const footer = create('div', `${BAR_CLASS}__footer`);
+    const total = Math.max(Number(state.log.total) || 0, state.log.items.length);
+    const summary = total > visible.length
+      ? `显示最近 ${visible.length} 条，共 ${total} 条`
+      : `共 ${total} 条记录`;
+    footer.appendChild(create('span', '', summary));
+    const fullLink = create('a', '', '查看完整问题日志 ↗');
+    fullLink.href = `/question/${state.qid}/log`;
+    fullLink.target = '_blank';
+    fullLink.rel = 'noopener noreferrer';
+    footer.appendChild(fullLink);
+    details.appendChild(footer);
+    return details;
+  }
+
+  function render() {
+    if (!state.bar || !state.info) return;
+    const bar = state.bar;
+    bar.replaceChildren();
+
+    const row = create('div', `${BAR_CLASS}__row`);
+    row.appendChild(buildTimeItem('提出', state.info.created, state.info.created ? `问题提出时间：${withRelative(state.info.created)}` : ''));
+
+    if (state.info.updated > state.info.created) {
+      row.appendChild(buildTimeItem('修改', state.info.updated, `问题最后修改时间：${withRelative(state.info.updated)}`));
+    } else {
+      const modified = create('span', `${BAR_CLASS}__item`);
+      modified.appendChild(create('span', `${BAR_CLASS}__label`, '修改'));
+      modified.appendChild(create('span', `${BAR_CLASS}__value ${BAR_CLASS}__value--muted`, '未修改'));
+      row.appendChild(modified);
+    }
+
+    row.appendChild(buildFirstItem());
+    row.appendChild(create('span', `${BAR_CLASS}__spacer`));
+
+    const logButton = create('button', `${BAR_CLASS}__btn`);
+    logButton.type = 'button';
+    logButton.dataset.zhqAction = 'log';
+    logButton.setAttribute('aria-expanded', state.logOpen ? 'true' : 'false');
+    if (state.logLoading) {
+      logButton.textContent = '加载中…';
+      logButton.disabled = true;
+    } else if (state.logOpen) {
+      logButton.textContent = '收起记录';
+    } else if (state.log) {
+      const total = Math.max(Number(state.log.total) || 0, state.log.items.length);
+      logButton.textContent = total ? `更改记录（${total}）` : '更改记录';
+    } else {
+      logButton.textContent = '更改记录';
+    }
+    row.appendChild(logButton);
+    bar.appendChild(row);
+
+    if (state.logOpen) {
+      bar.classList.add(`${BAR_CLASS}--open`);
+      bar.appendChild(buildLogDetails());
+    } else {
+      bar.classList.remove(`${BAR_CLASS}--open`);
+    }
+  }
+
+  function findInsertAnchor(page) {
+    const group = page.querySelector('.QuestionButtonGroup');
+    const toolbarRow = group && group.parentElement;
+    if (toolbarRow && toolbarRow.parentElement) {
+      return { mode: 'after', node: toolbarRow };
+    }
+    const heading = page.querySelector('h1');
+    if (heading && heading.parentElement) {
+      return { mode: 'after', node: heading };
+    }
+    return { mode: 'prepend', node: page };
+  }
+
+  function ensureBar() {
+    const qid = getQuestionId();
+    if (!qid) {
+      resetForQuestion(null);
+      installStyle();
+      return;
+    }
+    if (state.qid !== qid) resetForQuestion(qid);
+    if (!state.info && state.qid === qid) state.info = readQuestionInfo(qid);
+    if (!state.info) return;
+    installStyle();
+
+    const page = document.querySelector('main .QuestionPage') || document.querySelector('.QuestionPage');
+    if (!page) return;
+
+    if (state.bar && state.bar.isConnected && state.bar.getAttribute('data-zhq-qid') === qid) return;
+
+    document.querySelectorAll(BAR_SELECTOR).forEach((node) => {
+      if (!state.bar || node !== state.bar || node.getAttribute('data-zhq-qid') !== qid) node.remove();
+    });
+
+    const bar = create('div', BAR_CLASS);
+    bar.setAttribute('data-zhq-qid', qid);
+    bar.addEventListener('click', onBarClick);
+    state.bar = bar;
+    render();
+
+    const anchor = findInsertAnchor(page);
+    if (anchor.mode === 'after') {
+      anchor.node.insertAdjacentElement('afterend', bar);
+    } else {
+      anchor.node.prepend(bar);
+    }
+  }
+
+  function parseQuestionLogHtml(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const nodes = [...doc.querySelectorAll('#zh-question-log-list-wrap .zm-item')];
+    const items = [];
+    for (const node of nodes) {
+      if (items.length >= LOG_STORE_LIMIT) break;
+      const header = node.firstElementChild;
+      const actionEl = header ? header.querySelector('.zg-gray-normal') : null;
+      const action = actionEl ? actionEl.textContent.replace(/\s+/g, ' ').trim() : '';
+      let actor = '';
+      if (header) {
+        const clone = header.cloneNode(true);
+        const clonedAction = clone.querySelector('.zg-gray-normal');
+        if (clonedAction) clonedAction.remove();
+        actor = clone.textContent.replace(/\s+/g, ' ').trim();
+      }
+      const detailEl = node.querySelector('.zg-item-log-detail');
+      const detail = detailEl ? detailEl.textContent.replace(/\s+/g, ' ').trim() : '';
+      const timeEl = node.querySelector('time');
+      const time = timeEl ? (timeEl.getAttribute('datetime') || timeEl.textContent || '').trim() : '';
+      let reason = '';
+      for (const bold of node.querySelectorAll('b')) {
+        if (!/修改理由/.test(bold.textContent || '')) continue;
+        let reasonText = '';
+        for (let sibling = bold.nextSibling; sibling; sibling = sibling.nextSibling) {
+          if (sibling.nodeType === 1 && sibling.matches('.zm-item-meta, .zg-item-log-detail')) break;
+          reasonText += sibling.textContent || '';
+        }
+        reason = reasonText.replace(/^[\s:：]+/, '').replace(/\s+/g, ' ').trim();
+        break;
+      }
+      if (!action && !detail && !time) continue;
+      items.push({
+        actor: truncate(actor, 80),
+        action: truncate(action, 80),
+        detail: truncate(detail, 300),
+        reason: truncate(reason, 200),
+        time: truncate(time, 32),
+      });
+    }
+    return {
+      items,
+      total: nodes.length,
+      hasMore: nodes.length > items.length,
+    };
+  }
+
+  async function loadQuestionLog(qid) {
+    const response = await fetch(`/question/${qid}/log`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'text/html' },
+    });
+    if (!response.ok) throw new Error(`请求失败（${response.status}）`);
+    const html = await response.text();
+    const parsed = parseQuestionLogHtml(html);
+    if (!parsed.items.length && !html.includes('zh-question-log-list-wrap')) {
+      throw new Error('未能读取问题日志');
+    }
+    return parsed;
+  }
+
+  async function fetchAnswerPage(qid, offset) {
+    const url = `/api/v4/questions/${qid}/answers?limit=20&offset=${offset}&sort_by=created&include=${FIRST_ANSWER_INCLUDE}`;
+    const response = await fetch(url, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) throw new Error(`请求失败（${response.status}）`);
+    const json = await response.json();
+    if (json && json.error) throw new Error(json.error.message || '接口返回错误');
+    const items = json && Array.isArray(json.data) ? json.data : [];
+    return items.map(normalizeAnswer).filter(Boolean);
+  }
+
+  async function fetchFirstAnswer(qid, answerCount) {
+    const pages = new Map();
+    async function getPage(offset) {
+      const key = String(offset);
+      if (pages.has(key)) return pages.get(key);
+      const items = await fetchAnswerPage(qid, offset);
+      pages.set(key, items);
+      return items;
+    }
+
+    const start = Math.max(0, Number(answerCount) || 0);
+    const startItems = await getPage(start);
+    if (start === 0) {
+      if (!startItems.length) return null;
+    }
+
+    let low = 0;
+    let high = null;
+    if (start === 0 || startItems.length) {
+      low = start;
+    } else {
+      high = start;
+    }
+
+    if (high === null) {
+      let step = Math.max(20, Math.ceil(Math.max(start, 20) / 4));
+      high = low + step;
+      let page = await getPage(high);
+      let guard = 0;
+      while (page.length) {
+        low = high;
+        step *= 2;
+        high = low + step;
+        if (high > 200000 || ++guard > 16) throw new Error('回答数量过多，无法定位首次回答');
+        page = await getPage(high);
+      }
+    } else {
+      let page = await getPage(0);
+      if (!page.length) return null;
+      low = 0;
+    }
+
+    while (high - low > 20) {
+      const mid = Math.floor((low + high) / 2);
+      const page = await getPage(mid);
+      if (page.length) low = mid;
+      else high = mid;
+    }
+
+    const lastItems = await getPage(low);
+    if (!lastItems.length) return null;
+    let earliest = lastItems[0];
+    for (const item of lastItems) {
+      if (item.createdTime < earliest.createdTime) earliest = item;
+    }
+    return earliest;
+  }
+
+  async function loadFirstAnswer() {
+    if (state.firstLoading || state.noAnswer || !state.qid || !state.info) return;
+    const qid = state.qid;
+    state.firstError = '';
+    if (state.first) {
+      render();
+      return;
+    }
+    const cached = readCache(`${FIRST_CACHE_PREFIX}${qid}`, FIRST_CACHE_TTL);
+    if (cached && cached.answer) {
+      const answer = normalizeAnswer(cached.answer);
+      if (answer) {
+        if (state.qid === qid) {
+          state.first = answer;
+          render();
+        }
+        return;
+      }
+    }
+
+    state.firstLoading = true;
+    render();
+    try {
+      const answer = await fetchFirstAnswer(qid, state.info.answerCount);
+      if (state.qid !== qid) return;
+      if (answer) {
+        state.first = answer;
+        writeCache(`${FIRST_CACHE_PREFIX}${qid}`, { answer });
+      } else {
+        state.noAnswer = true;
+      }
+    } catch (e) {
+      if (state.qid === qid) state.firstError = e && e.message ? e.message : '获取失败';
+    } finally {
+      if (state.qid === qid) {
+        state.firstLoading = false;
+        render();
+      }
+    }
+  }
+
+  async function ensureLogLoaded() {
+    if (!state.qid || !state.info || state.logLoading || state.log) return;
+    const qid = state.qid;
+    state.logError = '';
+    const cached = readCache(`${LOG_CACHE_PREFIX}${qid}`, LOG_CACHE_TTL);
+    if (cached && Array.isArray(cached.items)) {
+      state.log = {
+        items: cached.items,
+        total: Number(cached.total) || cached.items.length,
+        hasMore: !!cached.hasMore,
+      };
+      render();
+      return;
+    }
+
+    state.logLoading = true;
+    render();
+    try {
+      const log = await loadQuestionLog(qid);
+      if (state.qid !== qid) return;
+      state.log = log;
+      writeCache(`${LOG_CACHE_PREFIX}${qid}`, log);
+    } catch (e) {
+      if (state.qid === qid) state.logError = e && e.message ? e.message : '加载失败';
+    } finally {
+      if (state.qid === qid) {
+        state.logLoading = false;
+        render();
+      }
+    }
+  }
+
+  function toggleLog() {
+    if (!state.qid || !state.info) return;
+    if (state.logOpen) {
+      state.logOpen = false;
+      render();
+      return;
+    }
+    state.logOpen = true;
+    if (state.log) {
+      render();
+      return;
+    }
+    ensureLogLoaded();
+  }
+
+  function onBarClick(event) {
+    const target = event.target && event.target.closest ? event.target.closest('[data-zhq-action]') : null;
+    if (!target || !state.bar || !state.bar.contains(target) || target.disabled) return;
+    const action = target.dataset.zhqAction;
+    if (action === 'first') {
+      event.preventDefault();
+      loadFirstAnswer();
+    } else if (action === 'log') {
+      event.preventDefault();
+      toggleLog();
+    } else if (action === 'retry-log') {
+      event.preventDefault();
+      state.logError = '';
+      state.logOpen = true;
+      ensureLogLoaded();
+    }
+  }
+
+  let retryTimer = null;
+  function tick() {
+    const qid = getQuestionId();
+    if (!qid) {
+      if (state.qid || state.bar) {
+        resetForQuestion(null);
+        document.querySelectorAll(BAR_SELECTOR).forEach((node) => node.remove());
+      }
+      return;
+    }
+    ensureBar();
+  }
+
+  window.__zhihuQuestionInfoLoaded = true;
+  window.__zhihuQuestionInfoDestroy = () => {
+    try {
+      if (retryTimer) clearInterval(retryTimer);
+      if (state.bar) state.bar.remove();
+      document.querySelectorAll(BAR_SELECTOR).forEach((node) => node.remove());
+      const style = document.getElementById(STYLE_ID);
+      if (style) style.remove();
+    } finally {
+      delete window.__zhihuQuestionInfoLoaded;
+      delete window.__zhihuQuestionInfoDestroy;
+    }
+  };
+
+  installStyle();
+  tick();
+  retryTimer = setInterval(tick, 1000);
+  window.addEventListener('popstate', tick);
+})();

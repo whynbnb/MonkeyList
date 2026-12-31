@@ -12,6 +12,7 @@
 | GitHub Release Asset Navigator | github.com 的 Releases 页面 | 0.7.2 | [`github/github-release-assets.user.js`](github/github-release-assets.user.js) |
 | New API 常规 TPS（不含首字） | New API 的 `/usage-logs` 页面 | 1.2.1 | [`newapi/newapi-conventional-tps.user.js`](newapi/newapi-conventional-tps.user.js) |
 | Bilibili Header Simplifier | bilibili.com 及常用子域名 | 0.8.1 | [`bilibili/bilibili-header-simplifier.user.js`](bilibili/bilibili-header-simplifier.user.js) |
+| Zhihu Question Info | zhihu.com 问题页面 | 0.1.0 | [`zhihu/zhihu-question-info.user.js`](zhihu/zhihu-question-info.user.js) |
 | 2048 自动玩（小众软件论坛） | meta.appinn.net | 1.4.0 | [`2048/auto-2048.user.js`](2048/auto-2048.user.js) |
 
 ## 安装
@@ -50,6 +51,16 @@
 - **设置与管理面板**：通过悬浮「标记」按钮打开，包含规则、标记、高级设置以及数据清理等功能。
 - **刷新自动恢复**：页面自身重绘或重置话题行样式后，会自动恢复待回复、淡化、用户标记等状态，并避免重复插入时间标签、徽章或跳转按钮。
 - **低开销运行**：仅在顶层页面运行；后台标签页自动暂停监听；只响应话题列表、帖子、用户卡片等实际相关区域的 DOM 变化，并降低轮询频率以控制 CPU 与内存占用。
+
+### Zhihu Question Info（知乎问题信息）
+
+在知乎问题页标题下方显示一条紧凑的信息栏：
+
+- **问题提出时间**：读取页面自带的 `js-initialData` 中的 `created`，与问题日志里的首次创建时间一致。
+- **最后修改时间**：读取页面数据中的 `updatedTime`，展示问题最后一次修改时间；未修改时显示“未修改”。
+- **第一次回答时间**：如果当前问题加载的回答已经包含全部回答，会直接显示最早回答的时间、作者和链接；否则提供“获取”按钮，按需请求并缓存最早回答。
+- **更改记录**：点击“更改记录”后按需请求问题日志并展开最近记录，可查看修改时间、修改人、动作和内容摘要；日志与首次回答结果都会缓存在本地，避免重复请求，并提供“查看完整问题日志”入口。
+- **低开销**：页面加载时默认零额外请求；仅在手动点击“获取”或“更改记录”时才请求数据，且支持浅色/深色主题。
 
 ### GitHub Release Asset Navigator（GitHub Release 资源导航）
 
