@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zhihu Question Info
 // @namespace    https://www.zhihu.com/
-// @version      0.3.0
+// @version      0.3.1
 // @description  Show a Zhihu question's creation time, last edit time, and first answer time on question pages and feed cards. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
 // @match        https://www.zhihu.com/*
 // @grant        none
@@ -208,16 +208,22 @@
         text-decoration: underline;
       }
       .${BAR_CLASS}--feed {
-        margin: 0 0 6px;
+        display: inline-flex;
+        align-items: center;
+        margin: 0 6px 0 0;
         padding: 0;
         border: 0;
         border-radius: 0;
         background: transparent;
         font-size: 12px;
         line-height: 18px;
+        vertical-align: middle;
+        white-space: nowrap;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__row {
-        gap: 2px 7px;
+        display: inline-flex;
+        align-items: center;
+        gap: 2px 6px;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__label {
         font-size: 11px;
@@ -1279,7 +1285,7 @@
   function renderFeedBar(bar, data) {
     bar.replaceChildren();
     bar.classList.remove(`${BAR_CLASS}--open`);
-    const row = create('div', `${BAR_CLASS}__row`);
+    const row = create('span', `${BAR_CLASS}__row`);
     const kindClass = data.kind === 'question'
       ? 'question'
       : data.kind === 'article' ? 'article' : 'other';
@@ -1431,11 +1437,14 @@
     const content = card.querySelector('.Feed .ContentItem, .ContentItem');
     if (!content) return;
     const title = content.querySelector('.ContentItem-title');
-    const bar = create('div', `${BAR_CLASS} ${BAR_CLASS}--feed`);
+    const bar = create('span', `${BAR_CLASS} ${BAR_CLASS}--feed`);
     bar.setAttribute('data-zhq-mode', FEED_MODE);
     bar.setAttribute('data-zhq-qid', info.key);
     renderFeedBar(bar, getFeedState(info));
-    if (title && title.parentElement) {
+    const titleLink = title ? title.querySelector('a') : null;
+    if (titleLink && titleLink.parentElement) {
+      titleLink.insertAdjacentElement('beforebegin', bar);
+    } else if (title && title.parentElement) {
       title.insertAdjacentElement('beforebegin', bar);
     } else {
       content.prepend(bar);
