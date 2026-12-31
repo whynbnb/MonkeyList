@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zhihu Question Info
 // @namespace    https://www.zhihu.com/
-// @version      0.2.2
+// @version      0.2.3
 // @description  Show a Zhihu question's creation time, last edit time, and first answer time on question pages and feed cards. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
 // @match        https://www.zhihu.com/*
 // @grant        none
@@ -221,6 +221,14 @@
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__label {
         font-size: 11px;
+      }
+      .${BAR_CLASS}__type {
+        color: var(--MapText04A, #535861);
+        font-size: 11px;
+        font-weight: 600;
+      }
+      html[data-theme="dark"] .${BAR_CLASS}__type {
+        color: #c2c6cf;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__author,
       .${BAR_CLASS}--feed .${BAR_CLASS}__spacer {
@@ -703,12 +711,17 @@
       showUnmodified,
       showFirst = true,
       showLog = true,
+      showType = false,
+      typeLabel = '',
       createdLabel = '提出',
       createdTitle = '问题提出时间',
     } = options;
     bar.replaceChildren();
 
     const row = create('div', `${BAR_CLASS}__row`);
+    if (showType && typeLabel) {
+      row.appendChild(create('span', `${BAR_CLASS}__item ${BAR_CLASS}__type`, typeLabel));
+    }
     const oldQuestion = created > 0 && isOlderThanYear(created);
     if (created > 0) {
       row.appendChild(buildTimeItem(
@@ -1060,7 +1073,7 @@
       for (let depth = 0; fiber && depth < 24; depth++, fiber = fiber.return) {
         const props = fiber.memoizedProps;
         const item = props && props.item;
-        if (item && typeof item === 'object' && item.target && typeof item.target === 'object') return item;
+        if (item && typeof item === 'object') return item;
       }
     } catch (e) {
       /* React internals may be unavailable */
@@ -1069,8 +1082,21 @@
   }
 
   function getFeedCardInfo(item) {
-    if (!item || !item.target) return null;
+    if (!item || typeof item !== 'object') return null;
     const target = item.target;
+    if (!target || typeof target !== 'object') {
+      const fallbackId = String(item.id || '').trim();
+      if (!fallbackId) return null;
+      return {
+        kind: 'other',
+        typeLabel: '其他',
+        key: `o:feed:${fallbackId}`,
+        qid: null,
+        created: 0,
+        updated: 0,
+        answerCount: 0,
+      };
+    }
     if (target.type === 'article') {
       const articleId = String(target.id || '').trim();
       if (!articleId) return null;
@@ -1079,6 +1105,7 @@
       if (!created) return null;
       return {
         kind: 'article',
+        typeLabel: '专栏',
         key: `a:${articleId}`,
         qid: null,
         articleId,
@@ -1088,27 +1115,58 @@
       };
     }
 
-    const question = target.type === 'question' ? target : target.question;
-    if (!question || typeof question !== 'object') return null;
-    const qid = String(question.id || '').trim();
-    if (!/^\d+$/.test(qid)) return null;
-    const created = Math.max(0, Number(question.created) || 0);
-    const updatedRaw = question.updatedTime != null ? question.updatedTime : question.updated_time;
-    const updated = Math.max(0, Number(updatedRaw) || 0);
-    const countRaw = question.answerCount != null ? question.answerCount : question.answer_count;
-    const answerCount = Math.max(0, Number(countRaw) || 0);
-    if (!created && !updated) return null;
-    return { kind: 'question', key: qid, qid, created, updated, answerCount };
+    if (target.type === 'question' || target.type === 'answer' || target.question) {
+      const question = target.type === 'question' ? target : target.question;
+      if (!question || typeof question !== 'object') return null;
+      const qid = String(question.id || '').trim();
+      if (!/^\d+$/.test(qid)) return null;
+      const created = Math.max(0, Number(question.created) || 0);
+      const updatedRaw = question.updatedTime != null ? question.updatedTime : question.updated_time;
+      const updated = Math.max(0, Number(updatedRaw) || 0);
+      const countRaw = question.answerCount != null ? question.answerCount : question.answer_count;
+      const answerCount = Math.max(0, Number(countRaw) || 0);
+      if (!created && !updated) return null;
+      return {
+        kind: 'question',
+        typeLabel: '问题',
+        key: qid,
+        qid,
+        created,
+        updated,
+        answerCount,
+      };
+    }
+
+    const targetId = String(target.id || item.id || '').trim();
+    if (!targetId) return null;
+    const createdRaw = target.created != null
+      ? target.created
+      : target.createdTime != null
+        ? target.createdTime
+        : target.updated != null
+          ? target.updated
+          : target.updatedTime;
+    const created = Math.max(0, Number(createdRaw) || 0);
+    return {
+      kind: 'other',
+      typeLabel: '其他',
+      key: `o:${target.type || 'item'}:${targetId}`,
+      qid: null,
+      created,
+      updated: 0,
+      answerCount: 0,
+    };
   }
 
   function getFeedState(info) {
     const key = info.key;
     let data = feedStates.get(key);
     if (!data) {
-      if (info.kind === 'article') {
+      if (info.kind !== 'question') {
         data = {
           key,
-          kind: 'article',
+          kind: info.kind,
+          typeLabel: info.typeLabel || (info.kind === 'article' ? '专栏' : '其他'),
           qid: null,
           meta: {
             created: info.created || 0,
@@ -1129,6 +1187,7 @@
         data = {
           key,
           kind: 'question',
+          typeLabel: '问题',
           qid: info.qid,
           meta: {
             created: info.created || cachedMeta.created || 0,
@@ -1156,7 +1215,7 @@
         }
       }
       feedStates.set(key, data);
-    } else if (info.kind === 'article') {
+    } else if (info.kind !== 'question') {
       if (info.created) data.meta.created = info.created;
     } else {
       if (info.created) data.meta.created = info.created;
@@ -1167,7 +1226,7 @@
   }
 
   function renderFeedBar(bar, data) {
-    if (data.kind === 'article') {
+    if (data.kind !== 'question') {
       renderInfoBar(bar, data, {
         qid: null,
         created: data.meta.created,
@@ -1176,8 +1235,10 @@
         showUnmodified: false,
         showFirst: false,
         showLog: false,
+        showType: true,
+        typeLabel: data.typeLabel || (data.kind === 'article' ? '专栏' : '其他'),
         createdLabel: '发布',
-        createdTitle: '文章发布时间',
+        createdTitle: data.kind === 'article' ? '文章发布时间' : '发布时间',
       });
       return;
     }
@@ -1187,6 +1248,8 @@
       updated: data.meta.updated,
       answerCount: data.meta.answerCount,
       showUnmodified: data.meta.updated > 0,
+      showType: true,
+      typeLabel: data.typeLabel || '问题',
     });
   }
 
