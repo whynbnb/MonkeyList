@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zhihu Question Info
 // @namespace    https://www.zhihu.com/
-// @version      0.2.3
+// @version      0.2.4
 // @description  Show a Zhihu question's creation time, last edit time, and first answer time on question pages and feed cards. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
 // @match        https://www.zhihu.com/*
 // @grant        none
@@ -223,12 +223,17 @@
         font-size: 11px;
       }
       .${BAR_CLASS}__type {
+        display: inline-flex;
+        align-items: center;
+        height: 18px;
+        padding: 0 6px;
+        border: 1px solid var(--MapUIFrame08A, #c4c7ce);
+        border-radius: 999px;
+        background: var(--MapUIFrame10A, #f8f8fa);
         color: var(--MapText04A, #535861);
         font-size: 11px;
-        font-weight: 600;
-      }
-      html[data-theme="dark"] .${BAR_CLASS}__type {
-        color: #c2c6cf;
+        font-weight: 500;
+        line-height: 16px;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__author,
       .${BAR_CLASS}--feed .${BAR_CLASS}__spacer {
