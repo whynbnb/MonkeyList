@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zhihu Question Info
 // @namespace    https://www.zhihu.com/
-// @version      0.2.1
+// @version      0.2.2
 // @description  Show a Zhihu question's creation time, last edit time, and first answer time on question pages and feed cards. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
 // @match        https://www.zhihu.com/*
 // @grant        none
@@ -695,21 +695,31 @@
   }
 
   function renderInfoBar(bar, data, options) {
-    const { qid, created, updated, answerCount, showUnmodified } = options;
+    const {
+      qid,
+      created,
+      updated,
+      answerCount,
+      showUnmodified,
+      showFirst = true,
+      showLog = true,
+      createdLabel = '提出',
+      createdTitle = '问题提出时间',
+    } = options;
     bar.replaceChildren();
 
     const row = create('div', `${BAR_CLASS}__row`);
     const oldQuestion = created > 0 && isOlderThanYear(created);
     if (created > 0) {
       row.appendChild(buildTimeItem(
-        '提出',
+        createdLabel,
         created,
-        `问题提出时间：${withRelative(created)}`,
+        `${createdTitle}：${withRelative(created)}`,
         oldQuestion ? `${BAR_CLASS}__item--old` : ''
       ));
     }
     if (created > 0 && updated > created) {
-      row.appendChild(buildTimeItem('修改', updated, `问题最后修改时间：${withRelative(updated)}`));
+      row.appendChild(buildTimeItem('修改', updated, `最后修改时间：${withRelative(updated)}`));
     } else if (created > 0 && showUnmodified) {
       const modified = create('span', `${BAR_CLASS}__item`);
       modified.appendChild(create('span', `${BAR_CLASS}__label`, '修改'));
@@ -717,12 +727,14 @@
       row.appendChild(modified);
     }
 
-    row.appendChild(buildFirstItem(data, qid, answerCount));
-    row.appendChild(create('span', `${BAR_CLASS}__spacer`));
-    row.appendChild(buildLogButton(data));
+    if (showFirst) row.appendChild(buildFirstItem(data, qid, answerCount));
+    if (showLog) {
+      row.appendChild(create('span', `${BAR_CLASS}__spacer`));
+      row.appendChild(buildLogButton(data));
+    }
     bar.appendChild(row);
 
-    if (data.logOpen) {
+    if (showLog && data.logOpen) {
       bar.classList.add(`${BAR_CLASS}--open`);
       bar.appendChild(buildLogDetails(data, qid));
     } else {
@@ -1059,6 +1071,23 @@
   function getFeedCardInfo(item) {
     if (!item || !item.target) return null;
     const target = item.target;
+    if (target.type === 'article') {
+      const articleId = String(target.id || '').trim();
+      if (!articleId) return null;
+      const createdRaw = target.created != null ? target.created : target.createdTime;
+      const created = Math.max(0, Number(createdRaw) || 0);
+      if (!created) return null;
+      return {
+        kind: 'article',
+        key: `a:${articleId}`,
+        qid: null,
+        articleId,
+        created,
+        updated: 0,
+        answerCount: 0,
+      };
+    }
+
     const question = target.type === 'question' ? target : target.question;
     if (!question || typeof question !== 'object') return null;
     const qid = String(question.id || '').trim();
@@ -1069,40 +1098,66 @@
     const countRaw = question.answerCount != null ? question.answerCount : question.answer_count;
     const answerCount = Math.max(0, Number(countRaw) || 0);
     if (!created && !updated) return null;
-    return { qid, created, updated, answerCount };
+    return { kind: 'question', key: qid, qid, created, updated, answerCount };
   }
 
   function getFeedState(info) {
-    let data = feedStates.get(info.qid);
+    const key = info.key;
+    let data = feedStates.get(key);
     if (!data) {
-      const cachedMeta = readCachedMeta(info.qid) || { created: 0, updated: 0, answerCount: 0 };
-      data = {
-        qid: info.qid,
-        meta: {
-          created: info.created || cachedMeta.created || 0,
-          updated: info.updated || cachedMeta.updated || 0,
-          answerCount: Math.max(info.answerCount || 0, cachedMeta.answerCount || 0),
-        },
-        first: null,
-        firstLoading: false,
-        firstError: '',
-        noAnswer: false,
-        log: null,
-        logOpen: false,
-        logLoading: false,
-        logError: '',
-      };
-      const cachedFirst = readCache(`${FIRST_CACHE_PREFIX}${info.qid}`, FIRST_CACHE_TTL);
-      if (cachedFirst && cachedFirst.answer) {
-        const answer = normalizeAnswer(cachedFirst.answer);
-        if (answer) data.first = answer;
+      if (info.kind === 'article') {
+        data = {
+          key,
+          kind: 'article',
+          qid: null,
+          meta: {
+            created: info.created || 0,
+            updated: 0,
+            answerCount: 0,
+          },
+          first: null,
+          firstLoading: false,
+          firstError: '',
+          noAnswer: true,
+          log: null,
+          logOpen: false,
+          logLoading: false,
+          logError: '',
+        };
+      } else {
+        const cachedMeta = readCachedMeta(info.qid) || { created: 0, updated: 0, answerCount: 0 };
+        data = {
+          key,
+          kind: 'question',
+          qid: info.qid,
+          meta: {
+            created: info.created || cachedMeta.created || 0,
+            updated: info.updated || cachedMeta.updated || 0,
+            answerCount: Math.max(info.answerCount || 0, cachedMeta.answerCount || 0),
+          },
+          first: null,
+          firstLoading: false,
+          firstError: '',
+          noAnswer: false,
+          log: null,
+          logOpen: false,
+          logLoading: false,
+          logError: '',
+        };
+        const cachedFirst = readCache(`${FIRST_CACHE_PREFIX}${info.qid}`, FIRST_CACHE_TTL);
+        if (cachedFirst && cachedFirst.answer) {
+          const answer = normalizeAnswer(cachedFirst.answer);
+          if (answer) data.first = answer;
+        }
+        const cachedLog = normalizeLogData(readCache(`${LOG_CACHE_PREFIX}${info.qid}`, LOG_CACHE_TTL));
+        if (cachedLog) {
+          data.log = cachedLog;
+          applyLogUpdatedTime(data, cachedLog);
+        }
       }
-      const cachedLog = normalizeLogData(readCache(`${LOG_CACHE_PREFIX}${info.qid}`, LOG_CACHE_TTL));
-      if (cachedLog) {
-        data.log = cachedLog;
-        applyLogUpdatedTime(data, cachedLog);
-      }
-      feedStates.set(info.qid, data);
+      feedStates.set(key, data);
+    } else if (info.kind === 'article') {
+      if (info.created) data.meta.created = info.created;
     } else {
       if (info.created) data.meta.created = info.created;
       if (info.updated && info.updated > data.meta.updated) data.meta.updated = info.updated;
@@ -1112,6 +1167,20 @@
   }
 
   function renderFeedBar(bar, data) {
+    if (data.kind === 'article') {
+      renderInfoBar(bar, data, {
+        qid: null,
+        created: data.meta.created,
+        updated: 0,
+        answerCount: 0,
+        showUnmodified: false,
+        showFirst: false,
+        showLog: false,
+        createdLabel: '发布',
+        createdTitle: '文章发布时间',
+      });
+      return;
+    }
     renderInfoBar(bar, data, {
       qid: data.qid,
       created: data.meta.created,
@@ -1121,20 +1190,21 @@
     });
   }
 
-  function renderFeedBars(qid) {
-    const data = feedStates.get(qid);
+  function renderFeedBars(key) {
+    const data = feedStates.get(key);
     if (!data) return;
-    document.querySelectorAll(`${FEED_BAR_SELECTOR}[data-zhq-qid="${qid}"]`).forEach((bar) => {
+    document.querySelectorAll(`${FEED_BAR_SELECTOR}[data-zhq-qid="${key}"]`).forEach((bar) => {
       renderFeedBar(bar, data);
     });
   }
 
-  async function loadFeedFirstAnswer(qid) {
-    const data = feedStates.get(qid);
-    if (!data || data.firstLoading || data.noAnswer) return;
+  async function loadFeedFirstAnswer(key) {
+    const data = feedStates.get(key);
+    if (!data || data.kind !== 'question' || data.firstLoading || data.noAnswer) return;
+    const qid = data.qid;
     data.firstError = '';
     if (data.first) {
-      renderFeedBars(qid);
+      renderFeedBars(key);
       return;
     }
     const cached = readCache(`${FIRST_CACHE_PREFIX}${qid}`, FIRST_CACHE_TTL);
@@ -1142,16 +1212,16 @@
       const answer = normalizeAnswer(cached.answer);
       if (answer) {
         data.first = answer;
-        renderFeedBars(qid);
+        renderFeedBars(key);
         return;
       }
     }
 
     data.firstLoading = true;
-    renderFeedBars(qid);
+    renderFeedBars(key);
     try {
       const answer = await fetchFirstAnswer(qid, data.meta.answerCount);
-      if (feedStates.get(qid) !== data) return;
+      if (feedStates.get(key) !== data) return;
       if (answer) {
         data.first = answer;
         writeCache(`${FIRST_CACHE_PREFIX}${qid}`, { answer });
@@ -1162,28 +1232,29 @@
       data.firstError = truncate(e && e.message ? e.message : '获取失败', 60);
     } finally {
       data.firstLoading = false;
-      renderFeedBars(qid);
+      renderFeedBars(key);
     }
   }
 
-  async function ensureFeedLogLoaded(qid) {
-    const data = feedStates.get(qid);
-    if (!data || data.logLoading || data.log) return;
+  async function ensureFeedLogLoaded(key) {
+    const data = feedStates.get(key);
+    if (!data || data.kind !== 'question' || data.logLoading || data.log) return;
+    const qid = data.qid;
     data.logError = '';
     const cached = normalizeLogData(readCache(`${LOG_CACHE_PREFIX}${qid}`, LOG_CACHE_TTL));
     if (cached) {
       data.log = cached;
       applyLogUpdatedTime(data, cached);
       rememberMeta(qid, { updated: cached.updatedTime });
-      renderFeedBars(qid);
+      renderFeedBars(key);
       return;
     }
 
     data.logLoading = true;
-    renderFeedBars(qid);
+    renderFeedBars(key);
     try {
       const log = normalizeLogData(await loadQuestionLog(qid));
-      if (feedStates.get(qid) !== data) return;
+      if (feedStates.get(key) !== data) return;
       data.log = log;
       applyLogUpdatedTime(data, log);
       writeCache(`${LOG_CACHE_PREFIX}${qid}`, log);
@@ -1196,45 +1267,45 @@
       data.logError = truncate(e && e.message ? e.message : '加载失败', 60);
     } finally {
       data.logLoading = false;
-      renderFeedBars(qid);
+      renderFeedBars(key);
     }
   }
 
-  function toggleFeedLog(qid) {
-    const data = feedStates.get(qid);
-    if (!data) return;
+  function toggleFeedLog(key) {
+    const data = feedStates.get(key);
+    if (!data || data.kind !== 'question') return;
     if (data.logOpen) {
       data.logOpen = false;
-      renderFeedBars(qid);
+      renderFeedBars(key);
       return;
     }
     data.logOpen = true;
     if (data.log) {
-      renderFeedBars(qid);
+      renderFeedBars(key);
       return;
     }
-    ensureFeedLogLoaded(qid);
+    ensureFeedLogLoaded(key);
   }
 
   function onFeedBarClick(event) {
     const bar = event.currentTarget;
-    const qid = bar.getAttribute('data-zhq-qid');
-    const data = feedStates.get(qid);
+    const key = bar.getAttribute('data-zhq-qid');
+    const data = feedStates.get(key);
     if (!data) return;
     const target = event.target && event.target.closest ? event.target.closest('[data-zhq-action]') : null;
     if (!target || !bar.contains(target) || target.disabled) return;
     const action = target.dataset.zhqAction;
     if (action === 'first') {
       event.preventDefault();
-      loadFeedFirstAnswer(qid);
+      loadFeedFirstAnswer(key);
     } else if (action === 'log') {
       event.preventDefault();
-      toggleFeedLog(qid);
+      toggleFeedLog(key);
     } else if (action === 'retry-log') {
       event.preventDefault();
       data.logError = '';
       data.logOpen = true;
-      ensureFeedLogLoaded(qid);
+      ensureFeedLogLoaded(key);
     }
   }
 
@@ -1244,7 +1315,7 @@
     const actions = content.querySelector('.ContentItem-actions');
     const bar = create('div', `${BAR_CLASS} ${BAR_CLASS}--feed`);
     bar.setAttribute('data-zhq-mode', FEED_MODE);
-    bar.setAttribute('data-zhq-qid', info.qid);
+    bar.setAttribute('data-zhq-qid', info.key);
     bar.addEventListener('click', onFeedBarClick);
     renderFeedBar(bar, getFeedState(info));
     if (actions && actions.parentElement) {
@@ -1265,7 +1336,7 @@
         if (existing) existing.remove();
         continue;
       }
-      if (existing && existing.getAttribute('data-zhq-qid') === info.qid) continue;
+      if (existing && existing.getAttribute('data-zhq-qid') === info.key) continue;
       if (existing) existing.remove();
       createFeedBar(card, info);
     }
