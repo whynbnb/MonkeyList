@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         Zhihu Question Info
 // @namespace    https://www.zhihu.com/
-// @version      0.1.0
-// @description  Show a Zhihu question's creation time, last edit time, and first answer time. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
-// @match        https://www.zhihu.com/question/*
+// @version      0.2.0
+// @description  Show a Zhihu question's creation time, last edit time, and first answer time on question pages and feed cards. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
+// @match        https://www.zhihu.com/*
 // @grant        none
 // @run-at       document-idle
 // @noframes
@@ -18,10 +18,16 @@
   const STYLE_ID = 'zhihu-question-info-style';
   const BAR_CLASS = 'zhq-info';
   const BAR_SELECTOR = `.${BAR_CLASS}`;
+  const DETAIL_MODE = 'detail';
+  const FEED_MODE = 'feed';
+  const DETAIL_BAR_SELECTOR = `${BAR_SELECTOR}[data-zhq-mode="${DETAIL_MODE}"]`;
+  const FEED_BAR_SELECTOR = `${BAR_SELECTOR}[data-zhq-mode="${FEED_MODE}"]`;
   const LOG_CACHE_PREFIX = 'zhq-info:log:v1:';
   const FIRST_CACHE_PREFIX = 'zhq-info:first:v1:';
+  const META_CACHE_PREFIX = 'zhq-info:meta:v1:';
   const LOG_CACHE_TTL = 24 * 60 * 60 * 1000;
   const FIRST_CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
+  const META_CACHE_TTL = 24 * 60 * 60 * 1000;
   const LOG_DISPLAY_LIMIT = 12;
   const LOG_STORE_LIMIT = 100;
   const FIRST_ANSWER_INCLUDE = encodeURIComponent('data[*].created_time,updated_time,author.name,author.url_token');
@@ -39,6 +45,7 @@
     firstError: '',
     noAnswer: false,
   };
+  const feedStates = new Map();
 
   function installStyle() {
     if (document.getElementById(STYLE_ID)) return;
@@ -200,6 +207,39 @@
       .${BAR_CLASS}__footer a:hover {
         text-decoration: underline;
       }
+      .${BAR_CLASS}--feed {
+        margin: 8px 0 2px;
+        padding: 6px 9px;
+        border-radius: 6px;
+        font-size: 12px;
+        line-height: 18px;
+      }
+      .${BAR_CLASS}--feed .${BAR_CLASS}__row {
+        gap: 3px 12px;
+      }
+      .${BAR_CLASS}--feed .${BAR_CLASS}__label {
+        font-size: 11px;
+      }
+      .${BAR_CLASS}--feed .${BAR_CLASS}__author {
+        max-width: 8em;
+        font-size: 11px;
+      }
+      .${BAR_CLASS}--feed .${BAR_CLASS}__btn {
+        min-height: 21px;
+        padding: 0 7px;
+        font-size: 11px;
+        line-height: 17px;
+      }
+      .${BAR_CLASS}--feed .${BAR_CLASS}__details {
+        margin-top: 6px;
+        padding-top: 6px;
+      }
+      .${BAR_CLASS}--feed .${BAR_CLASS}__log {
+        max-height: 240px;
+      }
+      .${BAR_CLASS}--feed .${BAR_CLASS}__log-time {
+        font-size: 11px;
+      }
       @media (max-width: 640px) {
         .${BAR_CLASS}__log-item {
           grid-template-columns: 1fr;
@@ -288,14 +328,47 @@
     }
   }
 
-  function readInitialData() {
-    const script = document.getElementById('js-initialData');
+  function readInitialData(doc = document) {
+    const script = doc.getElementById('js-initialData');
     if (!script) return null;
     try {
       return JSON.parse(script.textContent || '');
     } catch (e) {
       return null;
     }
+  }
+
+  function readCachedMeta(qid) {
+    const cached = readCache(`${META_CACHE_PREFIX}${qid}`, META_CACHE_TTL);
+    if (!cached || !cached.meta) return null;
+    const meta = cached.meta;
+    return {
+      created: Math.max(0, Number(meta.created) || 0),
+      updated: Math.max(0, Number(meta.updated) || 0),
+      answerCount: Math.max(0, Number(meta.answerCount) || 0),
+    };
+  }
+
+  function writeCachedMeta(qid, meta) {
+    if (!qid || !meta) return;
+    writeCache(`${META_CACHE_PREFIX}${qid}`, {
+      meta: {
+        created: Math.max(0, Number(meta.created) || 0),
+        updated: Math.max(0, Number(meta.updated) || 0),
+        answerCount: Math.max(0, Number(meta.answerCount) || 0),
+      },
+    });
+  }
+
+  function rememberMeta(qid, patch) {
+    if (!qid || !patch) return;
+    const prev = readCachedMeta(qid) || { created: 0, updated: 0, answerCount: 0 };
+    const created = Number(patch.created) > 0 ? Number(patch.created) : prev.created;
+    const updatedValue = Number(patch.updated) > 0 ? Number(patch.updated) : 0;
+    const updated = updatedValue > 0 ? Math.max(prev.updated || 0, updatedValue) : prev.updated;
+    const countValue = Number(patch.answerCount) > 0 ? Number(patch.answerCount) : 0;
+    const answerCount = countValue > 0 ? countValue : prev.answerCount;
+    writeCachedMeta(qid, { created, updated, answerCount });
   }
 
   function normalizeAnswer(answer) {
@@ -314,8 +387,8 @@
     };
   }
 
-  function readQuestionInfo(qid) {
-    const data = readInitialData();
+  function readQuestionInfo(qid, doc = document) {
+    const data = readInitialData(doc);
     const initialState = data && data.initialState;
     const question = initialState && initialState.entities && initialState.entities.questions
       ? initialState.entities.questions[qid]
@@ -365,6 +438,39 @@
     };
   }
 
+  function parseLogTimestamp(text) {
+    const match = String(text || '').match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+    if (!match) return 0;
+    const date = new Date(
+      Number(match[1]), Number(match[2]) - 1, Number(match[3]),
+      Number(match[4]), Number(match[5]), Number(match[6])
+    );
+    const time = date.getTime();
+    return Number.isFinite(time) && time > 0 ? Math.floor(time / 1000) : 0;
+  }
+
+  function computeLogUpdatedTime(log) {
+    if (!log || !Array.isArray(log.items)) return 0;
+    let latest = 0;
+    for (const item of log.items) {
+      if (!item || /锁定|解锁/.test(item.action || '')) continue;
+      const time = parseLogTimestamp(item.time);
+      if (time > latest) latest = time;
+    }
+    return latest;
+  }
+
+  function normalizeLogData(raw) {
+    if (!raw || !Array.isArray(raw.items)) return null;
+    const log = {
+      items: raw.items,
+      total: Math.max(Number(raw.total) || 0, raw.items.length),
+      hasMore: !!raw.hasMore,
+    };
+    log.updatedTime = Number(raw.updatedTime) || computeLogUpdatedTime(log);
+    return log;
+  }
+
   function resetForQuestion(qid) {
     if (state.bar) state.bar.remove();
     state.qid = qid;
@@ -381,6 +487,11 @@
 
     if (!state.info) return;
 
+    rememberMeta(qid, {
+      created: state.info.created,
+      updated: state.info.updated,
+      answerCount: state.info.answerCount,
+    });
     state.noAnswer = state.info.answerCount === 0;
     state.first = state.info.earliest || null;
     if (!state.first && !state.noAnswer) {
@@ -391,14 +502,8 @@
       }
     }
 
-    const cachedLog = readCache(`${LOG_CACHE_PREFIX}${qid}`, LOG_CACHE_TTL);
-    if (cachedLog && Array.isArray(cachedLog.items)) {
-      state.log = {
-        items: cachedLog.items,
-        total: Number(cachedLog.total) || cachedLog.items.length,
-        hasMore: !!cachedLog.hasMore,
-      };
-    }
+    const cachedLog = normalizeLogData(readCache(`${LOG_CACHE_PREFIX}${qid}`, LOG_CACHE_TTL));
+    if (cachedLog) state.log = cachedLog;
   }
 
   function buildTimeItem(label, seconds, title) {
@@ -411,40 +516,42 @@
     return item;
   }
 
-  function buildFirstItem() {
+  function buildFirstItem(data, qid, answerCount) {
     const item = create('span', `${BAR_CLASS}__item`);
     item.appendChild(create('span', `${BAR_CLASS}__label`, '首次回答'));
 
-    if (state.noAnswer) {
+    if (data.noAnswer) {
       item.appendChild(create('span', `${BAR_CLASS}__value ${BAR_CLASS}__value--muted`, '暂无回答'));
       return item;
     }
 
-    if (state.first) {
-      const link = create('a', `${BAR_CLASS}__value ${BAR_CLASS}__link`, formatTime(state.first.createdTime));
-      link.href = `/question/${state.qid}/answer/${state.first.id}`;
-      link.title = `首个回答${state.first.authorName ? `（${state.first.authorName}）` : ''}：${withRelative(state.first.createdTime)}${state.first.updatedTime > state.first.createdTime ? `，最后编辑于 ${formatTime(state.first.updatedTime)}` : ''}`;
+    if (data.first) {
+      const link = create('a', `${BAR_CLASS}__value ${BAR_CLASS}__link`, formatTime(data.first.createdTime));
+      link.href = `/question/${qid}/answer/${data.first.id}`;
+      link.title = `首个回答${data.first.authorName ? `（${data.first.authorName}）` : ''}：${withRelative(data.first.createdTime)}${data.first.updatedTime > data.first.createdTime ? `，最后编辑于 ${formatTime(data.first.updatedTime)}` : ''}`;
       item.appendChild(link);
-      if (state.first.authorName) {
-        const author = create('span', `${BAR_CLASS}__author`, `· ${state.first.authorName}`);
-        author.title = state.first.authorName;
+      if (data.first.authorName) {
+        const author = create('span', `${BAR_CLASS}__author`, `· ${data.first.authorName}`);
+        author.title = data.first.authorName;
         item.appendChild(author);
       }
       return item;
     }
 
-    if (state.firstLoading) {
+    if (data.firstLoading) {
       item.appendChild(create('span', `${BAR_CLASS}__value ${BAR_CLASS}__value--muted`, '加载中…'));
       return item;
     }
 
-    if (state.firstError) {
-      item.appendChild(create('span', `${BAR_CLASS}__error`, state.firstError));
+    if (data.firstError) {
+      item.appendChild(create('span', `${BAR_CLASS}__error`, data.firstError));
     }
-    const button = create('button', `${BAR_CLASS}__btn`, state.firstError ? '重试' : '获取');
+    const button = create('button', `${BAR_CLASS}__btn`, data.firstError ? '重试' : '获取');
     button.type = 'button';
     button.dataset.zhqAction = 'first';
-    button.title = `共有 ${state.info.answerCount} 个回答，点击后按需请求并缓存最早回答`;
+    button.title = answerCount > 0
+      ? `共有 ${answerCount} 个回答，点击后按需请求并缓存最早回答`
+      : '点击后按需请求并缓存最早回答';
     item.appendChild(button);
     return item;
   }
@@ -456,17 +563,36 @@
     return detail || reason;
   }
 
-  function buildLogDetails() {
+  function buildLogButton(data) {
+    const logButton = create('button', `${BAR_CLASS}__btn`);
+    logButton.type = 'button';
+    logButton.dataset.zhqAction = 'log';
+    logButton.setAttribute('aria-expanded', data.logOpen ? 'true' : 'false');
+    if (data.logLoading) {
+      logButton.textContent = '加载中…';
+      logButton.disabled = true;
+    } else if (data.logOpen) {
+      logButton.textContent = '收起记录';
+    } else if (data.log) {
+      const total = Math.max(Number(data.log.total) || 0, data.log.items.length);
+      logButton.textContent = total ? `更改记录（${total}）` : '更改记录';
+    } else {
+      logButton.textContent = '更改记录';
+    }
+    return logButton;
+  }
+
+  function buildLogDetails(data, qid) {
     const details = create('div', `${BAR_CLASS}__details`);
 
-    if (state.logLoading) {
+    if (data.logLoading) {
       details.appendChild(create('div', `${BAR_CLASS}__log-empty`, '正在加载问题编辑记录…'));
       return details;
     }
 
-    if (state.logError) {
+    if (data.logError) {
       const line = create('div', `${BAR_CLASS}__footer`);
-      line.appendChild(create('span', `${BAR_CLASS}__error`, state.logError));
+      line.appendChild(create('span', `${BAR_CLASS}__error`, data.logError));
       const retry = create('button', `${BAR_CLASS}__btn`, '重试');
       retry.type = 'button';
       retry.dataset.zhqAction = 'retry-log';
@@ -475,13 +601,13 @@
       return details;
     }
 
-    if (!state.log || !Array.isArray(state.log.items) || !state.log.items.length) {
+    if (!data.log || !Array.isArray(data.log.items) || !data.log.items.length) {
       details.appendChild(create('div', `${BAR_CLASS}__log-empty`, '暂无编辑记录'));
       return details;
     }
 
     const list = create('ol', `${BAR_CLASS}__log`);
-    const visible = state.log.items.slice(0, LOG_DISPLAY_LIMIT);
+    const visible = data.log.items.slice(0, LOG_DISPLAY_LIMIT);
     for (const item of visible) {
       const row = create('li', `${BAR_CLASS}__log-item`);
       const time = create('time', `${BAR_CLASS}__log-time`, item.time || '');
@@ -506,13 +632,13 @@
     details.appendChild(list);
 
     const footer = create('div', `${BAR_CLASS}__footer`);
-    const total = Math.max(Number(state.log.total) || 0, state.log.items.length);
+    const total = Math.max(Number(data.log.total) || 0, data.log.items.length);
     const summary = total > visible.length
       ? `显示最近 ${visible.length} 条，共 ${total} 条`
       : `共 ${total} 条记录`;
     footer.appendChild(create('span', '', summary));
     const fullLink = create('a', '', '查看完整问题日志 ↗');
-    fullLink.href = `/question/${state.qid}/log`;
+    fullLink.href = `/question/${qid}/log`;
     fullLink.target = '_blank';
     fullLink.rel = 'noopener noreferrer';
     footer.appendChild(fullLink);
@@ -520,50 +646,45 @@
     return details;
   }
 
-  function render() {
-    if (!state.bar || !state.info) return;
-    const bar = state.bar;
+  function renderInfoBar(bar, data, options) {
+    const { qid, created, updated, answerCount, showUnmodified } = options;
     bar.replaceChildren();
 
     const row = create('div', `${BAR_CLASS}__row`);
-    row.appendChild(buildTimeItem('提出', state.info.created, state.info.created ? `问题提出时间：${withRelative(state.info.created)}` : ''));
-
-    if (state.info.updated > state.info.created) {
-      row.appendChild(buildTimeItem('修改', state.info.updated, `问题最后修改时间：${withRelative(state.info.updated)}`));
-    } else {
+    if (created > 0) {
+      row.appendChild(buildTimeItem('提出', created, `问题提出时间：${withRelative(created)}`));
+    }
+    if (created > 0 && updated > created) {
+      row.appendChild(buildTimeItem('修改', updated, `问题最后修改时间：${withRelative(updated)}`));
+    } else if (created > 0 && showUnmodified) {
       const modified = create('span', `${BAR_CLASS}__item`);
       modified.appendChild(create('span', `${BAR_CLASS}__label`, '修改'));
       modified.appendChild(create('span', `${BAR_CLASS}__value ${BAR_CLASS}__value--muted`, '未修改'));
       row.appendChild(modified);
     }
 
-    row.appendChild(buildFirstItem());
+    row.appendChild(buildFirstItem(data, qid, answerCount));
     row.appendChild(create('span', `${BAR_CLASS}__spacer`));
-
-    const logButton = create('button', `${BAR_CLASS}__btn`);
-    logButton.type = 'button';
-    logButton.dataset.zhqAction = 'log';
-    logButton.setAttribute('aria-expanded', state.logOpen ? 'true' : 'false');
-    if (state.logLoading) {
-      logButton.textContent = '加载中…';
-      logButton.disabled = true;
-    } else if (state.logOpen) {
-      logButton.textContent = '收起记录';
-    } else if (state.log) {
-      const total = Math.max(Number(state.log.total) || 0, state.log.items.length);
-      logButton.textContent = total ? `更改记录（${total}）` : '更改记录';
-    } else {
-      logButton.textContent = '更改记录';
-    }
-    row.appendChild(logButton);
+    row.appendChild(buildLogButton(data));
     bar.appendChild(row);
 
-    if (state.logOpen) {
+    if (data.logOpen) {
       bar.classList.add(`${BAR_CLASS}--open`);
-      bar.appendChild(buildLogDetails());
+      bar.appendChild(buildLogDetails(data, qid));
     } else {
       bar.classList.remove(`${BAR_CLASS}--open`);
     }
+  }
+
+  function render() {
+    if (!state.bar || !state.info) return;
+    renderInfoBar(state.bar, state, {
+      qid: state.qid,
+      created: state.info.created,
+      updated: state.info.updated,
+      answerCount: state.info.answerCount,
+      showUnmodified: true,
+    });
   }
 
   function findInsertAnchor(page) {
@@ -596,11 +717,12 @@
 
     if (state.bar && state.bar.isConnected && state.bar.getAttribute('data-zhq-qid') === qid) return;
 
-    document.querySelectorAll(BAR_SELECTOR).forEach((node) => {
+    document.querySelectorAll(DETAIL_BAR_SELECTOR).forEach((node) => {
       if (!state.bar || node !== state.bar || node.getAttribute('data-zhq-qid') !== qid) node.remove();
     });
 
     const bar = create('div', BAR_CLASS);
+    bar.setAttribute('data-zhq-mode', DETAIL_MODE);
     bar.setAttribute('data-zhq-qid', qid);
     bar.addEventListener('click', onBarClick);
     state.bar = bar;
@@ -654,11 +776,13 @@
         time: truncate(time, 32),
       });
     }
-    return {
+    const parsed = {
       items,
       total: nodes.length,
       hasMore: nodes.length > items.length,
     };
+    parsed.updatedTime = computeLogUpdatedTime(parsed);
+    return parsed;
   }
 
   async function loadQuestionLog(qid) {
@@ -787,17 +911,25 @@
     }
   }
 
+  function applyLogUpdatedTime(data, log) {
+    if (!data || !log || !log.updatedTime) return;
+    if (!data.info) {
+      if (!data.meta) return;
+      if (!data.meta.updated || log.updatedTime > data.meta.updated) data.meta.updated = log.updatedTime;
+      return;
+    }
+    if (!data.info.updated || log.updatedTime > data.info.updated) data.info.updated = log.updatedTime;
+  }
+
   async function ensureLogLoaded() {
     if (!state.qid || !state.info || state.logLoading || state.log) return;
     const qid = state.qid;
     state.logError = '';
-    const cached = readCache(`${LOG_CACHE_PREFIX}${qid}`, LOG_CACHE_TTL);
-    if (cached && Array.isArray(cached.items)) {
-      state.log = {
-        items: cached.items,
-        total: Number(cached.total) || cached.items.length,
-        hasMore: !!cached.hasMore,
-      };
+    const cached = normalizeLogData(readCache(`${LOG_CACHE_PREFIX}${qid}`, LOG_CACHE_TTL));
+    if (cached) {
+      state.log = cached;
+      applyLogUpdatedTime(state, cached);
+      rememberMeta(qid, { updated: cached.updatedTime });
       render();
       return;
     }
@@ -805,10 +937,12 @@
     state.logLoading = true;
     render();
     try {
-      const log = await loadQuestionLog(qid);
+      const log = normalizeLogData(await loadQuestionLog(qid));
       if (state.qid !== qid) return;
       state.log = log;
+      applyLogUpdatedTime(state, log);
       writeCache(`${LOG_CACHE_PREFIX}${qid}`, log);
+      rememberMeta(qid, { updated: log.updatedTime });
     } catch (e) {
       if (state.qid === qid) state.logError = e && e.message ? e.message : '加载失败';
     } finally {
@@ -852,17 +986,252 @@
     }
   }
 
+  function getFeedItemFromCard(card) {
+    try {
+      const key = Object.keys(card).find((name) => name.startsWith('__reactFiber$'));
+      if (!key) return null;
+      let fiber = card[key];
+      for (let depth = 0; fiber && depth < 24; depth++, fiber = fiber.return) {
+        const props = fiber.memoizedProps;
+        const item = props && props.item;
+        if (item && typeof item === 'object' && item.target && typeof item.target === 'object') return item;
+      }
+    } catch (e) {
+      /* React internals may be unavailable */
+    }
+    return null;
+  }
+
+  function getFeedCardInfo(item) {
+    if (!item || !item.target) return null;
+    const target = item.target;
+    const question = target.type === 'question' ? target : target.question;
+    if (!question || typeof question !== 'object') return null;
+    const qid = String(question.id || '').trim();
+    if (!/^\d+$/.test(qid)) return null;
+    const created = Math.max(0, Number(question.created) || 0);
+    const updatedRaw = question.updatedTime != null ? question.updatedTime : question.updated_time;
+    const updated = Math.max(0, Number(updatedRaw) || 0);
+    const countRaw = question.answerCount != null ? question.answerCount : question.answer_count;
+    const answerCount = Math.max(0, Number(countRaw) || 0);
+    if (!created && !updated) return null;
+    return { qid, created, updated, answerCount };
+  }
+
+  function getFeedState(info) {
+    let data = feedStates.get(info.qid);
+    if (!data) {
+      const cachedMeta = readCachedMeta(info.qid) || { created: 0, updated: 0, answerCount: 0 };
+      data = {
+        qid: info.qid,
+        meta: {
+          created: info.created || cachedMeta.created || 0,
+          updated: info.updated || cachedMeta.updated || 0,
+          answerCount: Math.max(info.answerCount || 0, cachedMeta.answerCount || 0),
+        },
+        first: null,
+        firstLoading: false,
+        firstError: '',
+        noAnswer: false,
+        log: null,
+        logOpen: false,
+        logLoading: false,
+        logError: '',
+      };
+      const cachedFirst = readCache(`${FIRST_CACHE_PREFIX}${info.qid}`, FIRST_CACHE_TTL);
+      if (cachedFirst && cachedFirst.answer) {
+        const answer = normalizeAnswer(cachedFirst.answer);
+        if (answer) data.first = answer;
+      }
+      const cachedLog = normalizeLogData(readCache(`${LOG_CACHE_PREFIX}${info.qid}`, LOG_CACHE_TTL));
+      if (cachedLog) {
+        data.log = cachedLog;
+        applyLogUpdatedTime(data, cachedLog);
+      }
+      feedStates.set(info.qid, data);
+    } else {
+      if (info.created) data.meta.created = info.created;
+      if (info.updated && info.updated > data.meta.updated) data.meta.updated = info.updated;
+      if (info.answerCount > 0) data.meta.answerCount = Math.max(data.meta.answerCount || 0, info.answerCount);
+    }
+    return data;
+  }
+
+  function renderFeedBar(bar, data) {
+    renderInfoBar(bar, data, {
+      qid: data.qid,
+      created: data.meta.created,
+      updated: data.meta.updated,
+      answerCount: data.meta.answerCount,
+      showUnmodified: data.meta.updated > 0,
+    });
+  }
+
+  function renderFeedBars(qid) {
+    const data = feedStates.get(qid);
+    if (!data) return;
+    document.querySelectorAll(`${FEED_BAR_SELECTOR}[data-zhq-qid="${qid}"]`).forEach((bar) => {
+      renderFeedBar(bar, data);
+    });
+  }
+
+  async function loadFeedFirstAnswer(qid) {
+    const data = feedStates.get(qid);
+    if (!data || data.firstLoading || data.noAnswer) return;
+    data.firstError = '';
+    if (data.first) {
+      renderFeedBars(qid);
+      return;
+    }
+    const cached = readCache(`${FIRST_CACHE_PREFIX}${qid}`, FIRST_CACHE_TTL);
+    if (cached && cached.answer) {
+      const answer = normalizeAnswer(cached.answer);
+      if (answer) {
+        data.first = answer;
+        renderFeedBars(qid);
+        return;
+      }
+    }
+
+    data.firstLoading = true;
+    renderFeedBars(qid);
+    try {
+      const answer = await fetchFirstAnswer(qid, data.meta.answerCount);
+      if (feedStates.get(qid) !== data) return;
+      if (answer) {
+        data.first = answer;
+        writeCache(`${FIRST_CACHE_PREFIX}${qid}`, { answer });
+      } else {
+        data.noAnswer = true;
+      }
+    } catch (e) {
+      data.firstError = truncate(e && e.message ? e.message : '获取失败', 60);
+    } finally {
+      data.firstLoading = false;
+      renderFeedBars(qid);
+    }
+  }
+
+  async function ensureFeedLogLoaded(qid) {
+    const data = feedStates.get(qid);
+    if (!data || data.logLoading || data.log) return;
+    data.logError = '';
+    const cached = normalizeLogData(readCache(`${LOG_CACHE_PREFIX}${qid}`, LOG_CACHE_TTL));
+    if (cached) {
+      data.log = cached;
+      applyLogUpdatedTime(data, cached);
+      rememberMeta(qid, { updated: cached.updatedTime });
+      renderFeedBars(qid);
+      return;
+    }
+
+    data.logLoading = true;
+    renderFeedBars(qid);
+    try {
+      const log = normalizeLogData(await loadQuestionLog(qid));
+      if (feedStates.get(qid) !== data) return;
+      data.log = log;
+      applyLogUpdatedTime(data, log);
+      writeCache(`${LOG_CACHE_PREFIX}${qid}`, log);
+      rememberMeta(qid, {
+        created: data.meta.created,
+        updated: data.meta.updated,
+        answerCount: data.meta.answerCount,
+      });
+    } catch (e) {
+      data.logError = truncate(e && e.message ? e.message : '加载失败', 60);
+    } finally {
+      data.logLoading = false;
+      renderFeedBars(qid);
+    }
+  }
+
+  function toggleFeedLog(qid) {
+    const data = feedStates.get(qid);
+    if (!data) return;
+    if (data.logOpen) {
+      data.logOpen = false;
+      renderFeedBars(qid);
+      return;
+    }
+    data.logOpen = true;
+    if (data.log) {
+      renderFeedBars(qid);
+      return;
+    }
+    ensureFeedLogLoaded(qid);
+  }
+
+  function onFeedBarClick(event) {
+    const bar = event.currentTarget;
+    const qid = bar.getAttribute('data-zhq-qid');
+    const data = feedStates.get(qid);
+    if (!data) return;
+    const target = event.target && event.target.closest ? event.target.closest('[data-zhq-action]') : null;
+    if (!target || !bar.contains(target) || target.disabled) return;
+    const action = target.dataset.zhqAction;
+    if (action === 'first') {
+      event.preventDefault();
+      loadFeedFirstAnswer(qid);
+    } else if (action === 'log') {
+      event.preventDefault();
+      toggleFeedLog(qid);
+    } else if (action === 'retry-log') {
+      event.preventDefault();
+      data.logError = '';
+      data.logOpen = true;
+      ensureFeedLogLoaded(qid);
+    }
+  }
+
+  function createFeedBar(card, info) {
+    const content = card.querySelector('.Feed .ContentItem, .ContentItem');
+    if (!content) return;
+    const actions = content.querySelector('.ContentItem-actions');
+    const bar = create('div', `${BAR_CLASS} ${BAR_CLASS}--feed`);
+    bar.setAttribute('data-zhq-mode', FEED_MODE);
+    bar.setAttribute('data-zhq-qid', info.qid);
+    bar.addEventListener('click', onFeedBarClick);
+    renderFeedBar(bar, getFeedState(info));
+    if (actions && actions.parentElement) {
+      actions.insertAdjacentElement('beforebegin', bar);
+    } else {
+      content.appendChild(bar);
+    }
+  }
+
+  function scanFeedCards() {
+    const cards = document.querySelectorAll('.Card.TopstoryItem');
+    if (!cards.length) return;
+    installStyle();
+    for (const card of cards) {
+      const existing = card.querySelector(FEED_BAR_SELECTOR);
+      const info = getFeedCardInfo(getFeedItemFromCard(card));
+      if (!info) {
+        if (existing) existing.remove();
+        continue;
+      }
+      if (existing && existing.getAttribute('data-zhq-qid') === info.qid) continue;
+      if (existing) existing.remove();
+      createFeedBar(card, info);
+    }
+  }
+
+  function cleanupFeedBars() {
+    document.querySelectorAll(FEED_BAR_SELECTOR).forEach((node) => node.remove());
+  }
+
   let retryTimer = null;
   function tick() {
     const qid = getQuestionId();
-    if (!qid) {
-      if (state.qid || state.bar) {
-        resetForQuestion(null);
-        document.querySelectorAll(BAR_SELECTOR).forEach((node) => node.remove());
-      }
+    if (qid) {
+      cleanupFeedBars();
+      ensureBar();
       return;
     }
-    ensureBar();
+    if (state.qid || state.bar) resetForQuestion(null);
+    document.querySelectorAll(DETAIL_BAR_SELECTOR).forEach((node) => node.remove());
+    scanFeedCards();
   }
 
   window.__zhihuQuestionInfoLoaded = true;
@@ -871,6 +1240,7 @@
       if (retryTimer) clearInterval(retryTimer);
       if (state.bar) state.bar.remove();
       document.querySelectorAll(BAR_SELECTOR).forEach((node) => node.remove());
+      feedStates.clear();
       const style = document.getElementById(STYLE_ID);
       if (style) style.remove();
     } finally {
