@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zhihu Question Info
 // @namespace    https://www.zhihu.com/
-// @version      0.2.0
+// @version      0.2.1
 // @description  Show a Zhihu question's creation time, last edit time, and first answer time on question pages and feed cards. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
 // @match        https://www.zhihu.com/*
 // @grant        none
@@ -208,37 +208,68 @@
         text-decoration: underline;
       }
       .${BAR_CLASS}--feed {
-        margin: 8px 0 2px;
-        padding: 6px 9px;
-        border-radius: 6px;
+        margin: 6px 0 2px;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
         font-size: 12px;
         line-height: 18px;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__row {
-        gap: 3px 12px;
+        gap: 2px 12px;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__label {
         font-size: 11px;
       }
-      .${BAR_CLASS}--feed .${BAR_CLASS}__author {
-        max-width: 8em;
-        font-size: 11px;
+      .${BAR_CLASS}--feed .${BAR_CLASS}__author,
+      .${BAR_CLASS}--feed .${BAR_CLASS}__spacer {
+        display: none;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__btn {
-        min-height: 21px;
-        padding: 0 7px;
-        font-size: 11px;
-        line-height: 17px;
+        min-height: 0;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        color: var(--MapText06A, #9196a1);
+        font-size: 12px;
+        line-height: inherit;
+      }
+      .${BAR_CLASS}--feed .${BAR_CLASS}__btn:hover:not(:disabled) {
+        color: var(--MapInfo, #1772f6);
+        text-decoration: underline;
+      }
+      .${BAR_CLASS}--feed .${BAR_CLASS}__btn:disabled {
+        opacity: 0.7;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__details {
-        margin-top: 6px;
-        padding-top: 6px;
+        margin-top: 5px;
+        padding-top: 5px;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__log {
         max-height: 240px;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__log-time {
         font-size: 11px;
+      }
+      .${BAR_CLASS}__item--old .${BAR_CLASS}__label,
+      .${BAR_CLASS}__item--old .${BAR_CLASS}__value {
+        color: #b45309;
+      }
+      .${BAR_CLASS}__item--old .${BAR_CLASS}__label::before {
+        content: '';
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        margin-right: 4px;
+        border-radius: 50%;
+        background: currentColor;
+        vertical-align: 1px;
+      }
+      html[data-theme="dark"] .${BAR_CLASS}__item--old .${BAR_CLASS}__label,
+      html[data-theme="dark"] .${BAR_CLASS}__item--old .${BAR_CLASS}__value {
+        color: #f5b544;
       }
       @media (max-width: 640px) {
         .${BAR_CLASS}__log-item {
@@ -299,6 +330,23 @@
     const full = formatTime(seconds);
     const relative = relativeTime(seconds);
     return full && relative ? `${full}（${relative}）` : full;
+  }
+
+  function formatDisplayTime(seconds, nowSeconds = Math.floor(Date.now() / 1000)) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    const diff = nowSeconds - value;
+    if (diff >= 0 && diff < 30 * 24 * 60 * 60) {
+      const days = Math.floor(diff / (24 * 60 * 60));
+      return days < 1 ? '今天' : `${days}天前`;
+    }
+    return formatTime(value).slice(0, 10);
+  }
+
+  function isOlderThanYear(seconds, nowSeconds = Math.floor(Date.now() / 1000)) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value <= 0) return false;
+    return nowSeconds - value >= 365 * 24 * 60 * 60;
   }
 
   function truncate(text, max) {
@@ -506,10 +554,10 @@
     if (cachedLog) state.log = cachedLog;
   }
 
-  function buildTimeItem(label, seconds, title) {
-    const item = create('span', `${BAR_CLASS}__item`);
+  function buildTimeItem(label, seconds, title, modifierClass) {
+    const item = create('span', `${BAR_CLASS}__item${modifierClass ? ` ${modifierClass}` : ''}`);
     item.appendChild(create('span', `${BAR_CLASS}__label`, label));
-    const time = create('time', `${BAR_CLASS}__value`, formatTime(seconds));
+    const time = create('time', `${BAR_CLASS}__value`, formatDisplayTime(seconds));
     time.dateTime = new Date(seconds * 1000).toISOString();
     time.title = title || withRelative(seconds);
     item.appendChild(time);
@@ -526,7 +574,7 @@
     }
 
     if (data.first) {
-      const link = create('a', `${BAR_CLASS}__value ${BAR_CLASS}__link`, formatTime(data.first.createdTime));
+      const link = create('a', `${BAR_CLASS}__value ${BAR_CLASS}__link`, formatDisplayTime(data.first.createdTime));
       link.href = `/question/${qid}/answer/${data.first.id}`;
       link.title = `首个回答${data.first.authorName ? `（${data.first.authorName}）` : ''}：${withRelative(data.first.createdTime)}${data.first.updatedTime > data.first.createdTime ? `，最后编辑于 ${formatTime(data.first.updatedTime)}` : ''}`;
       item.appendChild(link);
@@ -651,8 +699,14 @@
     bar.replaceChildren();
 
     const row = create('div', `${BAR_CLASS}__row`);
+    const oldQuestion = created > 0 && isOlderThanYear(created);
     if (created > 0) {
-      row.appendChild(buildTimeItem('提出', created, `问题提出时间：${withRelative(created)}`));
+      row.appendChild(buildTimeItem(
+        '提出',
+        created,
+        `问题提出时间：${withRelative(created)}`,
+        oldQuestion ? `${BAR_CLASS}__item--old` : ''
+      ));
     }
     if (created > 0 && updated > created) {
       row.appendChild(buildTimeItem('修改', updated, `问题最后修改时间：${withRelative(updated)}`));

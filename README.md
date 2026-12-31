@@ -12,7 +12,7 @@
 | GitHub Release Asset Navigator | github.com 的 Releases 页面 | 0.7.2 | [`github/github-release-assets.user.js`](github/github-release-assets.user.js) |
 | New API 常规 TPS（不含首字） | New API 的 `/usage-logs` 页面 | 1.2.1 | [`newapi/newapi-conventional-tps.user.js`](newapi/newapi-conventional-tps.user.js) |
 | Bilibili Header Simplifier | bilibili.com 及常用子域名 | 0.8.1 | [`bilibili/bilibili-header-simplifier.user.js`](bilibili/bilibili-header-simplifier.user.js) |
-| Zhihu Question Info | zhihu.com 问题页与首页信息流 | 0.2.0 | [`zhihu/zhihu-question-info.user.js`](zhihu/zhihu-question-info.user.js) |
+| Zhihu Question Info | zhihu.com 问题页与首页信息流 | 0.2.1 | [`zhihu/zhihu-question-info.user.js`](zhihu/zhihu-question-info.user.js) |
 | 2048 自动玩（小众软件论坛） | meta.appinn.net | 1.4.0 | [`2048/auto-2048.user.js`](2048/auto-2048.user.js) |
 
 ## 安装
@@ -57,10 +57,11 @@
 在知乎问题页标题下方，以及首页/关注等信息流的问题卡片中显示一条紧凑的信息栏：
 
 - **问题提出时间**：问题页读取 `js-initialData` 中的 `created`；信息流卡片直接读取页面已有的卡片数据，无需额外请求。
+- **时间显示**：一个月内显示为 `x天前`（不足一天显示“今天”），超过一个月只显示到日期 `YYYY-MM-DD`；悬停可查看完整时间。超过一年的问题会用醒目的暖色圆点与时间颜色标记。
 - **最后修改时间**：问题页读取 `updatedTime`；信息流卡片在点击“更改记录”后从问题日志中补全，未修改时显示“未修改”。
 - **第一次回答时间**：如果当前问题加载的回答已经包含全部回答，会直接显示最早回答的时间、作者和链接；否则提供“获取”按钮，按需请求并缓存最早回答。
 - **更改记录**：点击“更改记录”后按需请求问题日志并展开最近记录，可查看修改时间、修改人、动作和内容摘要；日志与首次回答结果都会缓存在本地，避免重复请求，并提供“查看完整问题日志”入口。
-- **低开销**：页面加载时默认零额外请求；仅在手动点击“获取”或“更改记录”时才请求数据，信息流卡片共用问题缓存，且支持浅色/深色主题。
+- **低开销**：页面加载时默认零额外请求；信息流卡片使用无边框的轻量文字行，点击“获取”或“更改记录”时才请求数据，信息流卡片共用问题缓存，且支持浅色/深色主题。
 
 ### GitHub Release Asset Navigator（GitHub Release 资源导航）
 
