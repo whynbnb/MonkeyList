@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zhihu Question Info
 // @namespace    https://www.zhihu.com/
-// @version      0.4.1
+// @version      0.4.2
 // @description  Show Zhihu question and column timing info: feed card type dot and time, answer publish/edit times on question pages, and publish/edit times on column article pages. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
 // @match        https://www.zhihu.com/*
 // @match        https://zhuanlan.zhihu.com/*
@@ -356,6 +356,15 @@
       html[data-theme="dark"] .zhq-datetime__value--muted {
         color: #9196a1;
       }
+      .zhq-datetime__item--highlight .zhq-datetime__label,
+      .zhq-datetime__item--highlight .zhq-datetime__value {
+        color: #c2410c;
+        font-weight: 500;
+      }
+      html[data-theme="dark"] .zhq-datetime__item--highlight .zhq-datetime__label,
+      html[data-theme="dark"] .zhq-datetime__item--highlight .zhq-datetime__value {
+        color: #ffb15c;
+      }
       .zhq-answer-info {
         display: inline-flex;
         align-items: center;
@@ -454,8 +463,20 @@
     return match ? match[1] : null;
   }
 
+  function formatQuestionGap(seconds) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    const day = 24 * 60 * 60;
+    const year = 365 * day;
+    if (value < day) return '当天';
+    if (value < 30 * day) return `${Math.max(1, Math.floor(value / day))}天`;
+    if (value < year) return `${Math.max(1, Math.floor(value / (30 * day)))}个月`;
+    const years = Math.round((value / year) * 10) / 10;
+    return `${Number.isInteger(years) ? years.toFixed(0) : years.toFixed(1)}年`;
+  }
+
   function buildDateTimeLine(created, updated, options = {}) {
-    const { dotKind = '', dotTitle = '' } = options;
+    const { dotKind = '', dotTitle = '', questionCreated = 0 } = options;
     const line = create('div', 'zhq-datetime');
     if (dotKind) {
       const dot = create('span', `${BAR_CLASS}__dot ${BAR_CLASS}__dot--${dotKind}`);
@@ -479,6 +500,19 @@
       modifiedTime.title = `最后修改时间：${withRelative(updated)}`;
       modified.appendChild(modifiedTime);
       line.appendChild(modified);
+    }
+
+    if (questionCreated > 0 && created > questionCreated) {
+      const gap = created - questionCreated;
+      const gapItem = create(
+        'span',
+        `zhq-datetime__item${gap > 365 * 24 * 60 * 60 ? ' zhq-datetime__item--highlight' : ''}`
+      );
+      gapItem.appendChild(create('span', 'zhq-datetime__label', '距提问'));
+      const gapValue = create('span', 'zhq-datetime__value', formatQuestionGap(gap));
+      gapValue.title = `提问于 ${withRelative(questionCreated)}，此回答发布于 ${withRelative(created)}`;
+      gapItem.appendChild(gapValue);
+      line.appendChild(gapItem);
     }
     return line;
   }
@@ -1543,6 +1577,7 @@
     const items = document.querySelectorAll('main .AnswerItem');
     if (!items.length) return;
     installStyle();
+    const questionCreated = state.info && state.info.created ? state.info.created : 0;
     for (const item of items) {
       if (item.closest('.Card.TopstoryItem')) continue;
       const createdMeta = item.querySelector(':scope > meta[itemprop="dateCreated"]')
@@ -1553,12 +1588,12 @@
       if (!Number.isFinite(created) || created <= 0) continue;
       const modified = Date.parse(modifiedMeta ? (modifiedMeta.getAttribute('content') || '') : '') / 1000;
       const updated = Number.isFinite(modified) && modified > 0 ? modified : created;
-      const signature = `${created}:${updated}`;
+      const signature = `${created}:${updated}:${questionCreated}`;
       const existing = item.querySelector('.zhq-answer-info');
       if (existing && existing.getAttribute('data-zhq-signature') === signature) continue;
       if (existing) existing.remove();
 
-      const line = buildDateTimeLine(created, updated);
+      const line = buildDateTimeLine(created, updated, { questionCreated });
       line.classList.add('zhq-answer-info');
       line.setAttribute('data-zhq-signature', signature);
       const head = item.querySelector('.ContentItem-meta .AuthorInfo-head');
