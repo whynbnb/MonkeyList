@@ -12,7 +12,7 @@
 | GitHub Release Asset Navigator | github.com 的 Releases 页面 | 0.7.2 | [`github/github-release-assets.user.js`](github/github-release-assets.user.js) |
 | New API 常规 TPS（不含首字） | New API 的 `/usage-logs` 页面 | 1.2.1 | [`newapi/newapi-conventional-tps.user.js`](newapi/newapi-conventional-tps.user.js) |
 | Bilibili Header Simplifier | bilibili.com 及常用子域名 | 0.8.1 | [`bilibili/bilibili-header-simplifier.user.js`](bilibili/bilibili-header-simplifier.user.js) |
-| Zhihu Question Info | zhihu.com / zhuanlan.zhihu.com | 0.4.0 | [`zhihu/zhihu-question-info.user.js`](zhihu/zhihu-question-info.user.js) |
+| Zhihu Question Info | zhihu.com / zhuanlan.zhihu.com | 0.4.1 | [`zhihu/zhihu-question-info.user.js`](zhihu/zhihu-question-info.user.js) |
 | 2048 自动玩（小众软件论坛） | meta.appinn.net | 1.4.0 | [`2048/auto-2048.user.js`](2048/auto-2048.user.js) |
 
 ## 安装
@@ -58,8 +58,8 @@
 
 - **信息流卡片**：只显示彩色小圆点和精简时间，不显示“问题/专栏”文字，也不显示“提出/发布”及“首次回答/更改记录”等操作。圆点按类型区分颜色：`问题` 为蓝色、`专栏` 为紫色、`其他` 为灰色（悬停可见类型名）；时间信息跟在标题末尾同一行，不额外占一行高度。
 - **时间显示**：一个月内显示为 `x天前`（不足一天显示“今天”），超过一个月只显示到日期 `YYYY-MM-DD`；悬停可查看完整时间。超过一年以上的内容会带暖色圆点和时间着色。
-- **问题详情页**：保留完整信息，包括提出问题时间、最后修改时间、第一次回答时间和更改记录；每条回答开头额外显示该回答的发布时间和最后修改时间（未修改时显示“未修改”）。
-- **专栏页**：在专栏文章标题前显示紫色圆点以及文章的发布时间和最后修改时间。
+- **问题详情页**：保留完整信息，包括提出问题时间、最后修改时间、第一次回答时间和更改记录；每条回答的作者名后面会内联显示该回答的发布时间，修改过的回答同时显示修改时间（未修改不显示）。
+- **专栏页**：在专栏文章标题前显示紫色圆点以及文章的发布时间，修改过的文章同时显示修改时间（未修改不显示）。
 - **问题详情页数据**：提出/修改时间读取 `js-initialData`；第一次回答在页面已加载全部回答时直接显示，否则点击“获取”按需请求并缓存；更改记录点击后按需请求问题日志并展开，日志与首次回答结果都会缓存在本地。
 - **低开销**：页面加载时默认零额外请求；信息流卡片仅读取页面已有数据，只有问题详情页手动点击“获取”或“更改记录”时才会请求数据，支持浅色/深色主题。
 

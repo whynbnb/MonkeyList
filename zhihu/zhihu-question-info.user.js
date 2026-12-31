@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zhihu Question Info
 // @namespace    https://www.zhihu.com/
-// @version      0.4.0
+// @version      0.4.1
 // @description  Show Zhihu question and column timing info: feed card type dot and time, answer publish/edit times on question pages, and publish/edit times on column article pages. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
 // @match        https://www.zhihu.com/*
 // @match        https://zhuanlan.zhihu.com/*
@@ -344,6 +344,7 @@
       }
       .zhq-datetime__value {
         color: var(--MapText04A, #535861);
+        font-size: 13px;
         font-variant-numeric: tabular-nums;
       }
       .zhq-datetime__value--muted {
@@ -354,6 +355,16 @@
       }
       html[data-theme="dark"] .zhq-datetime__value--muted {
         color: #9196a1;
+      }
+      .zhq-answer-info {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: nowrap;
+        gap: 0 8px;
+        margin: 0 0 0 8px;
+        line-height: 17px;
+        vertical-align: middle;
+        white-space: nowrap;
       }
       @media (max-width: 640px) {
         .${BAR_CLASS}__log-item {
@@ -460,17 +471,15 @@
     published.appendChild(publishedTime);
     line.appendChild(published);
 
-    const modified = create('span', 'zhq-datetime__item');
-    modified.appendChild(create('span', 'zhq-datetime__label', '修改'));
     if (updated > created) {
+      const modified = create('span', 'zhq-datetime__item');
+      modified.appendChild(create('span', 'zhq-datetime__label', '修改'));
       const modifiedTime = create('time', 'zhq-datetime__value', formatMinute(updated));
       modifiedTime.dateTime = new Date(updated * 1000).toISOString();
       modifiedTime.title = `最后修改时间：${withRelative(updated)}`;
       modified.appendChild(modifiedTime);
-    } else {
-      modified.appendChild(create('span', 'zhq-datetime__value zhq-datetime__value--muted', '未修改'));
+      line.appendChild(modified);
     }
-    line.appendChild(modified);
     return line;
   }
 
@@ -1545,16 +1554,24 @@
       const modified = Date.parse(modifiedMeta ? (modifiedMeta.getAttribute('content') || '') : '') / 1000;
       const updated = Number.isFinite(modified) && modified > 0 ? modified : created;
       const signature = `${created}:${updated}`;
-      const existing = item.querySelector(':scope > .zhq-answer-info');
+      const existing = item.querySelector('.zhq-answer-info');
       if (existing && existing.getAttribute('data-zhq-signature') === signature) continue;
       if (existing) existing.remove();
 
       const line = buildDateTimeLine(created, updated);
       line.classList.add('zhq-answer-info');
       line.setAttribute('data-zhq-signature', signature);
-      const meta = item.querySelector(':scope > .ContentItem-meta');
-      if (meta && meta.parentElement === item) item.insertBefore(line, meta);
-      else item.prepend(line);
+      const head = item.querySelector('.ContentItem-meta .AuthorInfo-head');
+      const name = head ? head.querySelector('.AuthorInfo-name') : null;
+      if (name && name.parentElement) {
+        name.insertAdjacentElement('afterend', line);
+      } else if (head) {
+        head.appendChild(line);
+      } else {
+        const meta = item.querySelector(':scope > .ContentItem-meta');
+        if (meta && meta.parentElement === item) item.insertBefore(line, meta);
+        else item.prepend(line);
+      }
     }
   }
 
