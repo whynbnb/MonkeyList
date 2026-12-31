@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zhihu Question Info
 // @namespace    https://www.zhihu.com/
-// @version      0.2.4
+// @version      0.3.0
 // @description  Show a Zhihu question's creation time, last edit time, and first answer time on question pages and feed cards. Uses the page's embedded data first; question edit history and the first answer are loaded and cached only when manually requested.
 // @match        https://www.zhihu.com/*
 // @grant        none
@@ -208,7 +208,7 @@
         text-decoration: underline;
       }
       .${BAR_CLASS}--feed {
-        margin: 6px 0 2px;
+        margin: 0 0 6px;
         padding: 0;
         border: 0;
         border-radius: 0;
@@ -217,7 +217,7 @@
         line-height: 18px;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__row {
-        gap: 2px 12px;
+        gap: 2px 7px;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__label {
         font-size: 11px;
@@ -234,6 +234,52 @@
         font-size: 11px;
         font-weight: 500;
         line-height: 16px;
+      }
+      .${BAR_CLASS}__type--question {
+        border-color: rgba(23, 114, 246, 0.28);
+        background: rgba(23, 114, 246, 0.08);
+        color: #155fcf;
+      }
+      .${BAR_CLASS}__type--article {
+        border-color: rgba(109, 75, 209, 0.28);
+        background: rgba(109, 75, 209, 0.08);
+        color: #6d4bd1;
+      }
+      .${BAR_CLASS}__type--other {
+        border-color: var(--MapUIFrame08A, #c4c7ce);
+        background: var(--MapUIFrame10A, #f8f8fa);
+        color: var(--MapText04A, #535861);
+      }
+      html[data-theme="dark"] .${BAR_CLASS}__type--question {
+        border-color: rgba(115, 169, 255, 0.34);
+        background: rgba(115, 169, 255, 0.12);
+        color: #73a9ff;
+      }
+      html[data-theme="dark"] .${BAR_CLASS}__type--article {
+        border-color: rgba(183, 156, 255, 0.34);
+        background: rgba(183, 156, 255, 0.12);
+        color: #b79cff;
+      }
+      html[data-theme="dark"] .${BAR_CLASS}__type--other {
+        border-color: #3a3f48;
+        background: #282b30;
+        color: #c2c6cf;
+      }
+      .${BAR_CLASS}__value--old {
+        color: #b45309;
+      }
+      .${BAR_CLASS}__value--old::before {
+        content: '';
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        margin-right: 4px;
+        border-radius: 50%;
+        background: currentColor;
+        vertical-align: 1px;
+      }
+      html[data-theme="dark"] .${BAR_CLASS}__value--old {
+        color: #f5b544;
       }
       .${BAR_CLASS}--feed .${BAR_CLASS}__author,
       .${BAR_CLASS}--feed .${BAR_CLASS}__spacer {
@@ -1231,31 +1277,35 @@
   }
 
   function renderFeedBar(bar, data) {
-    if (data.kind !== 'question') {
-      renderInfoBar(bar, data, {
-        qid: null,
-        created: data.meta.created,
-        updated: 0,
-        answerCount: 0,
-        showUnmodified: false,
-        showFirst: false,
-        showLog: false,
-        showType: true,
-        typeLabel: data.typeLabel || (data.kind === 'article' ? '专栏' : '其他'),
-        createdLabel: '发布',
-        createdTitle: data.kind === 'article' ? '文章发布时间' : '发布时间',
-      });
-      return;
+    bar.replaceChildren();
+    bar.classList.remove(`${BAR_CLASS}--open`);
+    const row = create('div', `${BAR_CLASS}__row`);
+    const kindClass = data.kind === 'question'
+      ? 'question'
+      : data.kind === 'article' ? 'article' : 'other';
+    const typeLabel = data.typeLabel || (data.kind === 'question' ? '问题' : data.kind === 'article' ? '专栏' : '其他');
+    row.appendChild(create(
+      'span',
+      `${BAR_CLASS}__item ${BAR_CLASS}__type ${BAR_CLASS}__type--${kindClass}`,
+      typeLabel
+    ));
+
+    const created = data.meta.created || 0;
+    if (created > 0) {
+      const old = isOlderThanYear(created);
+      const time = create(
+        'time',
+        `${BAR_CLASS}__value${old ? ` ${BAR_CLASS}__value--old` : ''}`,
+        formatDisplayTime(created)
+      );
+      time.dateTime = new Date(created * 1000).toISOString();
+      const timeTitle = data.kind === 'question'
+        ? '问题提出时间'
+        : data.kind === 'article' ? '文章发布时间' : '发布时间';
+      time.title = `${timeTitle}：${withRelative(created)}`;
+      row.appendChild(time);
     }
-    renderInfoBar(bar, data, {
-      qid: data.qid,
-      created: data.meta.created,
-      updated: data.meta.updated,
-      answerCount: data.meta.answerCount,
-      showUnmodified: data.meta.updated > 0,
-      showType: true,
-      typeLabel: data.typeLabel || '问题',
-    });
+    bar.appendChild(row);
   }
 
   function renderFeedBars(key) {
@@ -1380,16 +1430,15 @@
   function createFeedBar(card, info) {
     const content = card.querySelector('.Feed .ContentItem, .ContentItem');
     if (!content) return;
-    const actions = content.querySelector('.ContentItem-actions');
+    const title = content.querySelector('.ContentItem-title');
     const bar = create('div', `${BAR_CLASS} ${BAR_CLASS}--feed`);
     bar.setAttribute('data-zhq-mode', FEED_MODE);
     bar.setAttribute('data-zhq-qid', info.key);
-    bar.addEventListener('click', onFeedBarClick);
     renderFeedBar(bar, getFeedState(info));
-    if (actions && actions.parentElement) {
-      actions.insertAdjacentElement('beforebegin', bar);
+    if (title && title.parentElement) {
+      title.insertAdjacentElement('beforebegin', bar);
     } else {
-      content.appendChild(bar);
+      content.prepend(bar);
     }
   }
 
